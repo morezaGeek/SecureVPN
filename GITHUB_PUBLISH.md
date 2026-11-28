@@ -1,3 +1,8 @@
+## آخرین انتشار Windows 2.0.46 و Android 1.1.15، 2026-11-28
+
+- **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `709c483a17c1c5776d89680f74eb6655eef0b7ce`، تگ `v2.0.46`. [ریلیز عمومی v2.0.46](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.46)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.46/SecureVPN-v2.0.46-Setup.exe)، `37,273,932` بایت. SHA256: `26ba87b5890236231345a6cde7e8510bc971a45754dcc4fbcaa70c767c5189aa`.
+- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `864438d1d908964642abfd1069c65dbab581abf4`، تگ `v1.1.15` (`versionCode = 20`). [ریلیز v1.1.15](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.15) شامل ۴ فایل APK تفکیک‌شده (`arm64-v8a`، `armeabi-v7a`، `x86`، `x86_64`) و `SHA256SUMS.txt` (همگی در حالت draft بررسی digest و سپس منتشر شدند).
+
 ## آخرین انتشار Windows 2.0.38، 2026-10-10
 
 مخزن `morezaGeek/SecureVPN`، شاخهٔ `main`. [ریلیز عمومی v2.0.38](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.38)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.38/SecureVPN-v2.0.38-Setup.exe)، 36,854,350 بایت. SHA256: `4DC63DEE4F439D151BCCE0C975FE5A5E5E62707BED7E9612E56076E23A2E57AC`.

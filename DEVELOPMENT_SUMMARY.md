@@ -1,4 +1,8 @@
-> وضعیت فعلی 2026-10-10: سورس انتشار Android Play در `scratch/SecureVPN-Android-source/` (checkout مستقل مخزن خصوصی) است؛ ریشهٔ `app/` نسخهٔ قدیمی sideload است. آخرین بیلدها Windows 2.0.38 و Android Play 1.0.1/code 2 در `SecureVPN-Updates-2026-10-10/` هستند. اصلاح ECH/Gecko و import ساب Dami، scope پینگ Android، DNS مستقل تونل و ماندگاری انتخاب/زمان ویندوز انجام شده است. برای جزئیات تست‌ها و محدودیت Telegram/YouTube، بخش 2026-10-10 در `ChatGPT ChangeLOG.md` را بخوانید. Windows 2.0.38 روی GitHub منتشر شده؛ Android AAB 1.0.1 هنوز در Play بارگذاری/منتشر نشده است. بخش‌های تاریخی زیر لزوماً وضعیت فعلی نیستند.
+> وضعیت فعلی 2026-11-28: هر دو نسخهٔ **Windows `v2.0.46`** (مخزن `morezaGeek/SecureVPN`، کامیت `709c483`، [ریلیز v2.0.46](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.46)) و **Android `1.1.15` (`versionCode 20`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `864438d`، [ریلیز v1.1.15](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.15)) ساخته، تست و روی GitHub منتشر شدند. قابلیت انتخاب گروه احراز هویت OpenConnect در ابتدای اتصال به هر دو پلتفرم اضافه شد و اشتراک‌گذاری VPN روی LAN/Hotspot در اندروید عیب‌یابی، بازنویسی و ساده‌سازی گردید.
+
+> وضعیت تاریخی 2026-11-14: سورس انتشار Android Play در `scratch/SecureVPN-Android-source/` به نسخهٔ `1.1.10` (`versionCode 15`) بدون AdMob/UMP/AD_ID ارتقا یافت و در Play Console بارگذاری و برای بررسی ارسال شد: نسخهٔ `15 (1.1.10)` هم‌اکنون در `Internal testing` منتشر شده، و ۵ تغییر شامل انتشار `15 (1.1.10)` در `Closed testing - Alpha`، اصلاح Short/Full description، اظهارنامهٔ `Ads = No` و `Data safety` (همراه با `Advertising ID = No`) در `Publishing overview` به حالت `Changes in review` ارسال شدند، و فرم `Apply for production` نیز در ساعت `2:40 PM` ثبت شد (`Application submitted`). اخطار تاریخی تغییر از Personal به Organization (`VpnService`، تیکت بسته‌شده `8-1623000041778`) همچنان ریسک اصلی این بررسی باقی است. بخش‌های قدیمی‌تر زیر جنبهٔ تاریخی دارند.
+
+> وضعیت تاریخی 2026-10-10: سورس انتشار Android Play در `scratch/SecureVPN-Android-source/` (checkout مستقل مخزن خصوصی) است؛ ریشهٔ `app/` نسخهٔ قدیمی sideload است. آخرین بیلدها Windows 2.0.38 و Android Play 1.0.1/code 2 در `SecureVPN-Updates-2026-10-10/` هستند. اصلاح ECH/Gecko و import ساب Dami، scope پینگ Android، DNS مستقل تونل و ماندگاری انتخاب/زمان ویندوز انجام شده است. برای جزئیات تست‌ها و محدودیت Telegram/YouTube، بخش 2026-10-10 در `ChatGPT ChangeLOG.md` را بخوانید. Windows 2.0.38 روی GitHub منتشر شده؛ Android AAB 1.0.1 هنوز در Play بارگذاری/منتشر نشده است. بخش‌های تاریخی زیر لزوماً وضعیت فعلی نیستند.
 
 # راهنمای جامع معماری، توسعه و چنج‌لاگ SecureVPN (ویندوز و اندروید)
 
@@ -11,7 +15,84 @@
 
 > **دسترسی GitHub، به‌روزرسانی2026-10-03:** توکن معتبر جدید فقط در فایل محلی `scratch/github-token.private.txt` است؛ برای Antigravity، مسیر و روش انتشار در [GITHUB_PUBLISH.md](GITHUB_PUBLISH.md) ثبت شده‌اند. مقدار توکن وارد Git نشود؛ از توکن‌های قدیمی یا credential store استفاده نشود.
 
-## AdMob — وضعیت 2026-10-08
+## Windows v2.0.46 و Android 1.1.15 (versionCode 20) — انتخاب گروه OpenConnect و اصلاح/ساده‌سازی اشتراک‌گذاری LAN در اندروید، 2026-11-28
+
+### خلاصه تغییرات پیشین (اعمال‌شده پیش از این نسخه تا `2.0.45` و `1.1.14`)
+- **ویندوز (`2.0.39` تا `2.0.45`):** نوسازی کارت پروفایل‌ها و مرتب‌سازی پینگ (`2.0.39`)، بهبود تایپوگرافی صفحه اصلی (`2.0.40`)، Google DNS پیش‌فرض + تنظیمات Tunnel DNS (`2.0.41`)، پشتیبانی اختیاری IPv6 (`2.0.42`)، نگاشت خودکار XHTTP به `stream-up` (`2.0.43`)، تم دارک مشکی خالص (`2.0.44`)، و ارتقای هسته به `sing-box-lx 1.14.4-lx.35` (`2.0.45`).
+- **اندروید (`1.1.11` تا `1.1.14`):** نمایش برنامه‌های بایپس‌شده در ابتدای لیست (`1.1.11`)، Google DNS پیش‌فرض و بهبود رابط آپدیت GitHub (`1.1.12`)، مسیریابی اختیاری IPv6 (`1.1.13`)، و ارتقای هسته به `sing-box-lx 1.14.4-lx.35` (`1.1.14`).
+
+### ۱. پشتیبانی از انتخاب گروه احراز هویت OpenConnect (ویندوز `v2.0.46` و اندروید `1.1.15`)
+- **تفاوت پروتکلی احرازشده در تست زنده با سرور AnyConnect:**
+  - `openconnect.exe` v9.12 (ویندوز) پارامتر `--authgroup=` را بر اساس **برچسب (Label)** درون `<option>` تطبیق می‌دهد (مثلاً `France - Paris (NordVPN)`) و مقدار `value` (مثلاً `fr-par`) را با خطای `Auth choice not available` رد می‌کند.
+  - هسته `sing-box-lx 1.14.4-lx.35` (اندروید) فیلد JSON دقیق `"auth_group"` در `endpoints[0]` (`type: "openconnect"`) را می‌پذیرد و ارسال `value` مستقیماً `<group-select>` را در درخواست اول ارسال می‌کند.
+  - بنابراین هر دو پلتفرم هر دو فیلد `openConnectGroup` (`value`) و `openConnectGroupLabel` (`label`) را روی پروفایل ذخیره می‌کنند و هنگام اتصال، مقدار مناسب موتور خود را ارسال می‌کنند.
+- **ویندوز (`windows-app-tauri/`):**
+  - افزودن [`openconnect_fetch_groups`](windows-app-tauri/src-tauri/src/openconnect.rs) (ارسال XML `init` با `reqwest` + fallback روی `GET` و استخراج `<select name="group_list">`، همراه با پشتیبانی URLهای IPv6 بدون براکت)، ثبت دستور Tauri در [`commands.rs`](windows-app-tauri/src-tauri/src/commands.rs) و [`lib.rs`](windows-app-tauri/src-tauri/src/lib.rs)، و ارسال `--authgroup=<label>` در `spawn_openconnect`.
+  - پیاده‌سازی مودال انتخاب گروه در [`OpenConnectGroupDialog.tsx`](windows-app-tauri/src/components/OpenConnectGroupDialog.tsx) با `<dialog>` بومی (`showModal()`، `closedby="any"` + fallback، قفل اسکرول با `overscroll-behavior: contain`، جستجوی آنی برای فهرست‌های > ۶ گروه و به‌خاطرسپاری آخرین گروه)، یکپارچه‌سازی جریان اتصال در [`VpnContext.tsx`](windows-app-tauri/src/context/VpnContext.tsx)، نمایش گروه فعال در [`HomeScreen.tsx`](windows-app-tauri/src/screens/HomeScreen.tsx) و فیلد اختیاری گروه در [`ProfilesScreen.tsx`](windows-app-tauri/src/screens/ProfilesScreen.tsx).
+- **اندروید (`scratch/SecureVPN-Android-source/`):**
+  - افزودن [`OpenConnectGroupFetcher.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/openconnect/OpenConnectGroupFetcher.kt)، فیلدهای مدل/ذخیره‌سازی در [`Models.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/data/Models.kt) و [`ProfileRepository.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/data/ProfileRepository.kt)، انتقال از طریق [`ProfileConnectionExtras.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/ProfileConnectionExtras.kt) و [`VpnConnectionService.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/VpnConnectionService.kt)، تزریق `"auth_group"` در [`SingBoxConfigGenerator.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/singbox/SingBoxConfigGenerator.kt) و ارسال `group_list` در [`OpenConnectEngine.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/openconnect/OpenConnectEngine.kt).
+  - افزودن دیالوگ انتخاب گروه با جستجو در [`MainActivity.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/MainActivity.kt)، جریان پیش‌اتصال در [`VpnViewModel.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/viewmodel/VpnViewModel.kt)، وضعیت بارگذاری/نمایش گروه در [`HomeScreen.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/ui/screens/HomeScreen.kt) و فیلد اختیاری در [`AddEditProfileScreen.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/ui/screens/AddEditProfileScreen.kt).
+
+### ۲. عیب‌یابی، اصلاح و ساده‌سازی اشتراک‌گذاری VPN روی LAN/Hotspot در اندروید (`1.1.15`)
+- **علل ریشه‌ای کار نکردن نسخه قبلی:**
+  1. `LanVpnProxy` برای خروجی از `TRANSPORT_VPN` `Network.socketFactory` و `network.getAllByName()` استفاده می‌کرد که روی بسیاری از گوشی‌ها به خطای `EPERM`، اولویت IPv6 در حالت غیرفعال‌بودن IPv6 یا شکست DNS در حالت FakeIP/DoH منجر می‌شد.
+  2. در اندروید زیر ۱۳ (نبود `excludeRoute`) یا هنگام خاموش‌بودن `bypassPrivateIps`، بسته‌های SYN-ACK پاسخ پروکسی به دستگاه‌های LAN/Hotspot پیش از `accept()` وارد `tun0` شده و قطع می‌شدند.
+  3. فیلتر `LanProxyServer` صرفاً `isSiteLocalAddress` را می‌پذیرفت و اتصال‌های `::ffff:192.168.x.x` (IPv4-mapped IPv6)، رنج Hotspot/USB tether، CGNAT (`100.64.0.0/10`) و link-local (`169.254.0.0/16`، `fe80::/10`) را بدون پیام خطا می‌بست.
+  4. رابط کاربری قبلی انتخاب دستی بین HTTP یا SOCKS5، دکمه جداگانه Save، رمز اجباری SOCKS5 به‌صورت پیش‌فرض و نبود دکمه کپی داشت.
+- **اصلاحات اعمال‌شده:**
+  - **مسیردهی مستقیم درون هسته (`LanVpnProxy.kt` و `ProbeEndpoint.kt`):** در تمام پروتکل‌های `sing-box`، ترافیک LAN مستقیماً از طریق `ProbeEndpoint` احرازهویت‌شدهٔ همان نشست ارسال می‌شود (حل کامل `EPERM` و FakeIP/DNS)، و در SSTP از fallback با اولویت IPv4 استفاده می‌گردد.
+  - **حالت خودکار `MIXED` روی یک پورت (`LanProxyServer.kt` و `LanShareSettings.kt`):** تشخیص خودکار HTTP/HTTPS `CONNECT` و SOCKS5 روی پورت `10808` (بدون رمز پیش‌فرض)، همراه با پذیرش کامل کلاینت‌های خصوصی/Hotspot/CGNAT/link-local/IPv4-mapped IPv6 در `isAllowedLanPeer`.
+  - **استثناکردن رنج‌های LAN روی تمام نسخه‌های اندروید (`VpnPrivateRouteExcluder.kt` و `VpnConnectionService.kt`):** افزودن محاسبه‌گر دقیق رنج‌های عمومی IPv4 برای اندروید ۸ تا ۱۲ (API 26–32) و `excludeRoute` برای اندروید ۱۳+ هر زمان که `bypassPrivateIps` یا اشتراک LAN فعال باشد، و حذف ری‌استارت غیرضروری پروکسی هنگام ثبت `TRANSPORT_VPN` در حالت `ProbeEndpoint`.
+  - **بازطراحی ساده صفحه [`NetworkToolsScreen.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/ui/screens/NetworkToolsScreen.kt):** یک کلید اصلی فوری، نشانگر رنگی وضعیت زنده، کارت برجسته `IP:Port` با دکمه‌های کپی یک‌کلیکه (`IP` و `Copy`) و بخش تاشو (جمع‌شده به صورت پیش‌فرض) برای تنظیمات پیشرفته (پورت، حالت پروکسی، رمز اختیاری).
+  - رفع دو خطای باقی‌مانده کامپایل `androidTest` در [`TunnelDnsRuntimeTest.kt`](scratch/SecureVPN-Android-source/app/src/androidTest/java/com/vpnapp/TunnelDnsRuntimeTest.kt) (`override fun useProcFS()` حذف‌شده در `sing-box 1.14`).
+
+### ۳. نتایج تست‌ها، بیلدها و انتشار GitHub
+- **ویندوز `v2.0.46` (`morezaGeek/SecureVPN`، کامیت `709c483a17c1c5776d89680f74eb6655eef0b7ce`):**
+  - `npx tsc --noEmit`: پاس؛ `npm run test:workflows`: پاس؛ `vite build`: پاس؛ `cargo test --lib`: **29 passed, 0 failed, 5 ignored** (شامل ۳ تست جدید `openconnect::group_tests`).
+  - [ریلیز عمومی v2.0.46](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.46) — نصاب `SecureVPN-v2.0.46-Setup.exe` (`37,273,932` بایت، SHA-256 تأییدشده: `26ba87b5890236231345a6cde7e8510bc971a45754dcc4fbcaa70c767c5189aa`).
+- **اندروید `1.1.15 / versionCode 20` (`morezaGeek/SecureVPN-Android`، کامیت `864438d1d908964642abfd1069c65dbab581abf4`):**
+  - `testDebugUnitTest` و `testReleaseUnitTest`: **98 تست، 0 خطا/شکست** (شامل تست‌های جدید `OpenConnectGroupFetcherTest`، `VpnPrivateRouteExcluderTest` و تست‌های `MIXED`/peer در `LanProxyServerTest`)؛ `compileDebugAndroidTestKotlin` و `lintVitalRelease`: پاس.
+  - [ریلیز v1.1.15](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.15) (با `-PgithubUpdates=true -PsplitApks=true`، خروجی محلی در `SecureVPN-GitHub-1.1.15/`):
+    - `SecureVPN-1.1.15-arm64-v8a.apk` (`28,778,951` بایت، SHA-256: `243bbcb0297e98fbfc11fbbbe050cbaafde19bae602481d98c2b7f463bfafb28`)
+    - `SecureVPN-1.1.15-armeabi-v7a.apk` (`29,168,861` بایت، SHA-256: `e33bde102c4b26c9c35432424f1da33d5fe8d0cc7bc9e340e041ba2fef660e80`)
+    - `SecureVPN-1.1.15-x86.apk` (`31,299,605` بایت، SHA-256: `53496a6342503cee7b80a76242d1b3240ce5689c11e5e9dec6497ef9d9e2436d`)
+    - `SecureVPN-1.1.15-x86_64.apk` (`30,543,722` بایت، SHA-256: `a2556805e12f56dc71462ffaac03766e6210dd1fdfa08422f3f65e11d200debc`)
+    - `SHA256SUMS.txt` (`381` بایت، SHA-256: `cbe806eef8c2c8b4eb2ac9054126b081ab662b95a7e27823e0c2f06b5fb62078`)
+
+## Android Play 1.1.10 / versionCode 15 — حذف کامل AdMob و اصلاح تناقض‌های Play Console، 2026-11-14
+
+### تغییرات سورس‌کد و نسخه (`scratch/SecureVPN-Android-source/`)
+- **حذف ۱۰۰٪ AdMob و UMP و افزایش نسخه به `1.1.10` (`versionCode = 15`):**
+  - حذف وابستگی‌های `com.google.android.gms:play-services-ads` و `com.google.android.ump:user-messaging-platform` و شناسه‌های `admobAppId` / `ADMOB_BANNER_ID` از [`app/build.gradle.kts`](scratch/SecureVPN-Android-source/app/build.gradle.kts).
+  - حذف مجوز `com.google.android.gms.permission.AD_ID` و متادیتاهای `APPLICATION_ID` و `DELAY_APP_MEASUREMENT_INIT` از [`app/src/main/AndroidManifest.xml`](scratch/SecureVPN-Android-source/app/src/main/AndroidManifest.xml).
+  - حذف کامل بسته `app/src/main/java/com/vpnapp/ads/` و تست‌های مرتبط (`AdCycleAwaitTest.kt`، `AdCycleStoreTest.kt`، `ConnectionBannerTest.kt`، و ارجاع `AdCycleStore` در `ProbeCoreLifecycleTest.kt`).
+  - بازطراحی [`MainActivity.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/MainActivity.kt)، [`HomeScreen.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/ui/screens/HomeScreen.kt)، [`SettingsScreen.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/ui/screens/SettingsScreen.kt) و [`VpnConnectionService.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/VpnConnectionService.kt) برای حذف بنر تبلیغاتی و گزینه‌های حریم خصوصی تبلیغات، جایگزینی با لینک مستقیم `https://securevpn.rahanetmci.com/privacy/` و نگهداری ثبت نشست مصرف محلی (`usageSessionRecorded`).
+  - به‌روزرسانی صفحات محلی وب‌سایت حریم خصوصی در [`website/index.html`](scratch/SecureVPN-Android-source/website/index.html) و [`website/privacy/index.html`](scratch/SecureVPN-Android-source/website/privacy/index.html) به تاریخ `14 November 2026` / `۲۳ آبان ۱۴۰۵` جهت شفاف‌سازی حذف کامل تبلیغات در `1.1.10+` (نیازمند بارگذاری دستی روی Cloudflare Pages برای انتشار آنلاین).
+
+### بیلد، تست‌ها و راستی‌آزمایی بسته‌بندی (`SecureVPN-Play-1.1.10/`)
+- بیلد با `-PplayInternalBuild=true` (`GITHUB_UPDATES=false`، `applicationId=com.rahanetmci.securevpn`، `compileSdk=36`، `targetSdk=36`، `minSdk=26`).
+- نتیجهٔ `:app:testReleaseUnitTest`: **`28` suite، `87` تست، `0` خطا/شکست، `0` skipped** (هم‌چنین `compileDebugAndroidTestKotlin` و `lintVitalRelease` با موفقیت پاس شدند).
+- بررسی مانیفست و `BUNDLE-METADATA/com.android.tools.build.libraries/dependencies.pb` با `bundletool` و اسکن باینری: هیچ اثری از `AD_ID`، `ACCESS_ADSERVICES_*`، `REQUEST_INSTALL_PACKAGES`، `play-services-ads` یا `user-messaging-platform` وجود ندارد.
+- بررسی `ELF PT_LOAD` و `GNU_RELRO` برای همه کتابخانه‌های نیتیو ۶۴بیتی در هر ۴ ABI (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`): `all_64bit_load_and_relro_aligned_16kb: true`؛ امضای `jarsigner` (AAB) و `apksigner` (APK) معتبر.
+- خروجی‌های تأییدشده در `SecureVPN-Play-1.1.10/`:
+  - `SecureVPN-1.1.10-play.aab`: `103,944,949` بایت — SHA-256: `0122cbffd7fd0c69c01b1d382e4b2c234a26dcbb33ab2a1981cbc66adb25326b`
+  - `SecureVPN-1.1.10-upload-signed.apk`: `101,011,746` بایت — SHA-256: `596168134245837a4c47819fc591be808eb7e36bb7f40fc50a03e82ca03843d8`
+  - `r8-mapping-1.1.10.zip`: `3,114,365` بایت — SHA-256: `2e73c12bea1d03bd9049af2266516219423de113dc7d808034a4195060f38570`
+  - `native-debug-symbols-1.1.10.zip`: `6,905,647` بایت — SHA-256: `7dc1e1d363f6d4cca03e4b1ed0b075c03d0f03171a9181ebda1552bbe8c44e44`
+
+### ممیزی و اصلاحات Google Play Console (تأییدشده تا پیش از آپلود باندل)
+- **علت دقیق ریجکت قبلی `1.1.7 (12)`:** `Play Console Requirements` — حساب‌های ساخته‌شده پس از ۳۱ اوت ۲۰۲۴ برای انتشار اپلیکیشن‌های دارای `VpnService` باید **Organization** باشند (حساب `MRE Developer` در ۴ اکتبر ۲۰۲۶ به‌صورت `Personal` ساخته شده و تیکت `8-1623000041778` در ۲۳ اکتبر ۲۰۲۶ بسته شده است). افزون بر این، در Store Listing قبلی عبارت نادرست `"high-speed servers"` و در نسخه `1.1.9 (14)` هنوز `AD_ID` و `Ads = Yes` وجود داشت.
+- **اصلاحات اعمال‌شده و ذخیره‌شده در Play Console (پیش‌نویس صف Publishing overview):**
+  1. **Store listings (`en-US`, تنها زبان موجود):** اصلاح کامل Short و Full description به ابزار کلاینتی بدون سرور داخلی، بدون حساب کاربری و بدون تبلیغات.
+  2. **App content -> Ads:** تغییر به `No, my app does not contain ads`.
+  3. **App content -> Advertising ID:** تغییر به `No`؛ پس از بارگذاری باندل `15 (1.1.10)` در `Internal testing` و `Closed testing - Alpha` (به‌جای `1.1.7 (12)` و `1.1.9 (14)` که `AD_ID` داشتند)، خطای `Incomplete advertising ID declaration` کاملاً برطرف شد.
+  4. **App content -> Data safety:** حذف کامل `App interactions`، `Diagnostics` و `Device or other IDs`؛ نگهداری تنها `Approximate location` به‌صورت **Collected only + Processed ephemerally = Yes + App functionality** (بررسی `api.ipify.org`/`ipinfo.io` در حافظه) که طبق پیش‌نمایش Play، روی Store listing عبارت *"No data collection declared"* و *"No data shared with third parties"* را نمایش می‌دهد.
+  5. **انتشار نهایی و ارسال برای بررسی (`14:40`):**
+     - کاربر باندل `SecureVPN-1.1.10-play.aab` را دستی بارگذاری کرد؛ نسخهٔ `15 (1.1.10)` روی `Internal testing` منتشر شد و جایگزین `14 (1.1.9)` گردید (آپلود `native-debug-symbols-1.1.10.zip` در مودال با تایم‌اوت مواجه شد ولی `proguard.map` درون AAB فعال است).
+     - رلیز `15 (1.1.10)` در `Closed testing - Alpha` جایگزین `1.1.7 (12)` شد و ۵ تغییر (`Closed testing - Alpha 15 (1.1.10)`، عنوان کوتاه، توضیحات کامل، `Ads = No` و `Data safety`) در `Publishing overview` به حالت `Changes in review` ارسال شدند (`Update status: In review`).
+     - فرم `Apply for production` در Dashboard تکمیل و ثبت شد (`Applied today, 2:40 PM`)؛ یادداشت شفافیت: در این گام عامل مرورگر به‌جای متن سادهٔ ارائه‌شده، متن طولانی‌ترِ خودش را در کادرهای پرسش‌نامه جایگزین و ثبت کرده است.
+
+## AdMob — وضعیت 2026-10-08 (تاریخی — در 1.1.10 حذف کامل شد)
 
 با اجازهٔ کاربر، اپ نمایشی **SecureVPN** و واحد بنر `SecureVPN-Connection-Banner` در AdMob ثبت شده‌اند. App ID: `ca-app-pub-5284715425712192~7524274903`؛ Banner ID: `ca-app-pub-5284715425712192/9988540732`. بیلد تست همچنان از شناسه‌های رسمی demo گوگل استفاده می‌کند. UMP/privacy message، اتصال Play، سیاست حریم خصوصی و Data safety و بررسی AdMob readiness هنوز لازم‌اند؛ جزئیات در [ANDROID_ADS.md](ANDROID_ADS.md) و [ANDROID_PLAY_PREPARATION.md](ANDROID_PLAY_PREPARATION.md) است.
 

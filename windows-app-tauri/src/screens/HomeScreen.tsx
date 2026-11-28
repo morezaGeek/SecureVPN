@@ -10,7 +10,7 @@ import SubscriptionBadge from '../components/SubscriptionBadge'
 type LatencyTestMode = 'manual' | '1s' | '5s' | '30s' | '60s'
 
 export default function HomeScreen() {
-    const { connectionState, currentProfile, stats, profiles, subscriptions, selectProfile, connect, disconnect } = useVpn()
+    const { connectionState, currentProfile, stats, profiles, subscriptions, selectProfile, connect, disconnect, isFetchingOpenConnectGroups } = useVpn()
     const orderedProfiles = orderProfilesBySubscription(profiles, subscriptions)
     const [latency, setLatency] = useState<number | null>(null)
     const [isTestingLatency, setIsTestingLatency] = useState(false)
@@ -137,6 +137,7 @@ export default function HomeScreen() {
     }
 
     const getStatusText = () => {
+        if (isFetchingOpenConnectGroups) return 'Loading Groups...'
         switch (connectionState) {
             case 'connecting': return 'Connecting...'
             case 'connected': return 'Connected'
@@ -190,7 +191,11 @@ export default function HomeScreen() {
                     </div>
                     {currentProfile && (
                         <p className="connection-status-detail">
-                            {currentProfile.name} • {connectionState === 'connected' ? stats.publicIp : currentProfile.serverAddress}
+                            {currentProfile.name}
+                            {currentProfile.protocol === 'openconnect' && (currentProfile.openConnectGroupLabel || currentProfile.openConnectGroup)
+                                ? ` • ${currentProfile.openConnectGroupLabel || currentProfile.openConnectGroup}`
+                                : ''}
+                            {' • '}{connectionState === 'connected' ? stats.publicIp : currentProfile.serverAddress}
                             {' '}<SubscriptionBadge profile={currentProfile} subscriptions={subscriptions} />
                         </p>
                     )}

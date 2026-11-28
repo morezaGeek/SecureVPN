@@ -8,6 +8,7 @@ import LogsScreen from './screens/LogsScreen'
 import { Home, User, Settings, FileText, Minus, Square, X, Shield } from 'lucide-react'
 import { UpdateProvider } from './context/UpdateContext'
 import UpdateButton from './components/UpdateButton'
+import OpenConnectGroupDialog from './components/OpenConnectGroupDialog'
 import packageJson from '../package.json'
 
 type Screen = 'home' | 'profiles' | 'settings' | 'logs'
@@ -104,6 +105,7 @@ function App() {
                         </main>
                     </div>
                 </div>
+                <OpenConnectGroupDialog />
                 </UpdateProvider>
             </VpnProvider>
         </ThemeProvider>

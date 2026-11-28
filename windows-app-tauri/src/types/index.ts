@@ -68,6 +68,19 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'dis
 // Authentication type
 export type AuthType = 'password' | 'certificate' | 'both'
 
+export interface OpenConnectAuthGroup {
+    value: string
+    label: string
+    selected?: boolean
+}
+
+export interface OpenConnectGroupPrompt {
+    profile: VpnProfile
+    groups: OpenConnectAuthGroup[]
+    promptMessage?: string
+    initialGroupValue: string
+}
+
 // VPN Profile
 export interface VpnProfile {
     id: string
@@ -86,6 +99,8 @@ export interface VpnProfile {
     skipCertificateVerification: boolean
 
     // OpenConnect specific
+    openConnectGroup?: string
+    openConnectGroupLabel?: string
     disableDtls: boolean
     mtu?: number
     dtlsCiphers?: string

@@ -33,6 +33,12 @@ export interface ElectronAPI {
     getVpnState: () => Promise<VpnState>
     connect: (profile: any) => Promise<{ success: boolean; error?: string }>
     disconnect: () => Promise<{ success: boolean; error?: string }>
+    fetchOpenConnectGroups?: (serverAddress: string, port: number, skipCertificateVerification?: boolean) => Promise<{
+        success: boolean
+        groups: Array<{ value: string; label: string; selected?: boolean }>
+        promptMessage?: string
+        error?: string
+    }>
     isElevated: () => Promise<boolean>
     testLatency: () => Promise<{ success: boolean; latency: number; error?: string }>
     testServerPing: () => Promise<{ success: boolean; latency: number; error?: string }>

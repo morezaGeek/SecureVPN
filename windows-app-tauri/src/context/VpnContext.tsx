@@ -1,11 +1,17 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react'
-import { VpnProfile, ConnectionState, ConnectionStats, ConnectionLog, AppSettings, createDefaultSettings, VpnSubscription, createDefaultProfile, withEffectiveXhttpMode } from '../types'
+import { VpnProfile, ConnectionState, ConnectionStats, ConnectionLog, AppSettings, createDefaultSettings, VpnSubscription, createDefaultProfile, withEffectiveXhttpMode, OpenConnectAuthGroup, OpenConnectGroupPrompt } from '../types'
 
 interface VpnContextType {
     // Connection state
     connectionState: ConnectionState
     currentProfile: VpnProfile | null
     stats: ConnectionStats
+
+    // OpenConnect group prompt
+    openConnectGroupPrompt: OpenConnectGroupPrompt | null
+    isFetchingOpenConnectGroups: boolean
+    confirmOpenConnectGroup: (group: OpenConnectAuthGroup) => Promise<void>
+    cancelOpenConnectGroup: () => void
 
     // Profiles
     profiles: VpnProfile[]
@@ -101,6 +107,12 @@ export function VpnProvider({ children }: VpnProviderProps) {
     const [logs, setLogs] = useState<ConnectionLog[]>([])
     const [settings, setSettings] = useState<AppSettings>(createDefaultSettings())
     const [loaded, setLoaded] = useState(false)
+    const [openConnectGroupPrompt, setOpenConnectGroupPrompt] = useState<OpenConnectGroupPrompt | null>(null)
+    const [isFetchingOpenConnectGroups, setIsFetchingOpenConnectGroups] = useState(false)
+    const connectFlowIdRef = useRef(0)
+    const pendingGroupFlowRef = useRef(false)
+    const connectRef = useRef<(overrideProfile?: VpnProfile) => Promise<void>>(async () => {})
+    const disconnectRef = useRef<() => Promise<void>>(async () => {})
 
     const settingsRef = useRef(settings)
     settingsRef.current = settings
@@ -178,21 +190,21 @@ export function VpnProvider({ children }: VpnProviderProps) {
 
             window.electronAPI.onTrayConnect(() => {
                 const target = currentProfileRef.current || profilesRef.current[0]
-                if (target) connect(target)
+                if (target) void connectRef.current(target)
             })
 
             window.electronAPI.onTrayDisconnect(() => {
-                disconnect()
+                void disconnectRef.current()
             })
 
             window.electronAPI.onTraySelectProfile?.((profileId: string) => {
                 const target = profilesRef.current.find(p => p.id === profileId)
                 if (!target) return
                 if (connectionStateRef.current === 'connected' && currentProfileRef.current?.id === profileId) {
-                    disconnect()
+                    void disconnectRef.current()
                 } else {
                     selectProfile(target)
-                    connect(target)
+                    void connectRef.current(target)
                 }
             })
 
@@ -202,12 +214,12 @@ export function VpnProvider({ children }: VpnProviderProps) {
             // Recover the service snapshot after WebView throttling, remount or a missed event.
             let disposed = false, busy = false
             const sync = async () => {
-                if (busy || !window.electronAPI?.getVpnState) return
+                if (busy || pendingGroupFlowRef.current || !window.electronAPI?.getVpnState) return
                 busy = true
                 const revision = eventRevision
                 try {
                     const state = await window.electronAPI.getVpnState()
-                    if (disposed || revision !== eventRevision) return
+                    if (disposed || pendingGroupFlowRef.current || revision !== eventRevision) return
                     setConnectionState(state.status)
                     if (state.profile) setCurrentProfile(state.profile)
                     if (state.stats) setStats({ ...state.stats, mtu: state.stats.mtu || 1400 })
@@ -498,49 +510,49 @@ export function VpnProvider({ children }: VpnProviderProps) {
         setProfiles(prev => prev.map(p => ({ ...p, ping: undefined, pingMode: undefined })))
     }, [cancelPings])
 
-    const connect = useCallback(async (overrideProfile?: VpnProfile) => {
-        const target = overrideProfile || currentProfileRef.current
-        if (!target) return
-
-        if (overrideProfile && overrideProfile.id !== currentProfileRef.current?.id) {
-            setCurrentProfile(overrideProfile)
-            localStorage.setItem('vpn-current-profile', overrideProfile.id)
-        }
-
+    const performConnect = useCallback(async (target: VpnProfile, flowId: number) => {
+        if (connectFlowIdRef.current !== flowId) return
+        pendingGroupFlowRef.current = false
+        setIsFetchingOpenConnectGroups(false)
         setConnectionState('connecting')
+        const groupSuffix = target.protocol === 'openconnect' && (target.openConnectGroupLabel || target.openConnectGroup)
+            ? ` (Group: ${target.openConnectGroupLabel || target.openConnectGroup})`
+            : ''
         addLog({
             profileId: target.id,
             profileName: target.name,
             level: 'info',
-            message: `Connecting to ${target.serverAddress}...`
+            message: `Connecting to ${target.serverAddress}${groupSuffix}...`
         })
 
         try {
             if (window.electronAPI) {
+                const activeSettings = settingsRef.current
                 // Use settings as the single authoritative source for split tunneling
-                const isBypassActive = settings.bypassIranRoutes === true
-                const effective = withEffectiveXhttpMode(target, settings.forceXhttpStreamUp)
+                const isBypassActive = activeSettings.bypassIranRoutes === true
+                const effective = withEffectiveXhttpMode(target, activeSettings.forceXhttpStreamUp)
                 const enrichedProfile = {
                     ...effective,
                     bypassIranRoutes: isBypassActive,
                     bypassPrivateIps: isBypassActive,
-                    bypassDomains: settings.bypassDomains || [],
-                    bypassIps: settings.bypassIps || [],
-                    tunnelDnsUrl: settings.tunnelDnsUrl,
-                    tunnelDnsFakeIp: settings.tunnelDnsFakeIp,
-                    preferIpv6: settings.preferIpv6,
-                    openConnectServerDns: settings.openConnectServerDns,
+                    bypassDomains: activeSettings.bypassDomains || [],
+                    bypassIps: activeSettings.bypassIps || [],
+                    tunnelDnsUrl: activeSettings.tunnelDnsUrl,
+                    tunnelDnsFakeIp: activeSettings.tunnelDnsFakeIp,
+                    preferIpv6: activeSettings.preferIpv6,
+                    openConnectServerDns: activeSettings.openConnectServerDns,
                     singboxConfig: effective.singboxConfig ? {
                         ...effective.singboxConfig,
-                        mtu: settings.mtuSize, // Pass MTU from app settings
-                        tunStack: settings.tunStack, // Pass TUN Stack from app settings
+                        mtu: activeSettings.mtuSize, // Pass MTU from app settings
+                        tunStack: activeSettings.tunStack, // Pass TUN Stack from app settings
                         bypassIranRoutes: isBypassActive,
                         bypassPrivateIps: isBypassActive,
-                        bypassDomains: settings.bypassDomains || [],
-                        bypassIps: settings.bypassIps || []
+                        bypassDomains: activeSettings.bypassDomains || [],
+                        bypassIps: activeSettings.bypassIps || []
                     } : undefined
                 }
                 const result = await window.electronAPI.connect(enrichedProfile)
+                if (connectFlowIdRef.current !== flowId) return
                 if (!result.success) {
                     throw new Error(result.error)
                 }
@@ -548,6 +560,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
             } else {
                 // Demo mode for development
                 await new Promise(resolve => setTimeout(resolve, 2000))
+                if (connectFlowIdRef.current !== flowId) return
                 setConnectionState('connected')
                 setStats(prev => ({
                     ...prev,
@@ -566,6 +579,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
             // Update last connected
             updateProfile({ ...target, lastConnected: Date.now() })
         } catch (error) {
+            if (connectFlowIdRef.current !== flowId) return
             setConnectionState('error')
             addLog({
                 profileId: target.id,
@@ -574,9 +588,124 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 message: `Connection failed: ${error}`
             })
         }
-    }, [updateProfile, settings, addLog])
+    }, [updateProfile, addLog])
+
+    const connect = useCallback(async (overrideProfile?: VpnProfile) => {
+        const target = overrideProfile || currentProfileRef.current
+        if (!target) return
+
+        const flowId = ++connectFlowIdRef.current
+        setOpenConnectGroupPrompt(null)
+
+        if (overrideProfile && overrideProfile.id !== currentProfileRef.current?.id) {
+            setCurrentProfile(overrideProfile)
+            localStorage.setItem('vpn-current-profile', overrideProfile.id)
+        }
+
+        if (target.protocol === 'openconnect' && window.electronAPI?.fetchOpenConnectGroups) {
+            pendingGroupFlowRef.current = true
+            setIsFetchingOpenConnectGroups(true)
+            setConnectionState('connecting')
+            addLog({
+                profileId: target.id,
+                profileName: target.name,
+                level: 'info',
+                message: `Checking OpenConnect groups on ${target.serverAddress}...`
+            })
+
+            try {
+                const res = await window.electronAPI.fetchOpenConnectGroups(
+                    target.serverAddress,
+                    target.port,
+                    target.skipCertificateVerification
+                )
+                if (connectFlowIdRef.current !== flowId) return
+                setIsFetchingOpenConnectGroups(false)
+
+                if (res.success && Array.isArray(res.groups) && res.groups.length >= 2) {
+                    const matchedSaved = res.groups.find(g =>
+                        (target.openConnectGroup && (g.value === target.openConnectGroup || g.label === target.openConnectGroup)) ||
+                        (target.openConnectGroupLabel && g.label === target.openConnectGroupLabel)
+                    )
+                    const serverDefault = res.groups.find(g => g.selected)
+                    const initialGroupValue = matchedSaved?.value || serverDefault?.value || res.groups[0].value
+                    setOpenConnectGroupPrompt({
+                        profile: target,
+                        groups: res.groups,
+                        promptMessage: res.promptMessage,
+                        initialGroupValue
+                    })
+                    return
+                }
+
+                if (res.success && Array.isArray(res.groups) && res.groups.length === 1) {
+                    const only = res.groups[0]
+                    const updated: VpnProfile = {
+                        ...target,
+                        openConnectGroup: only.value,
+                        openConnectGroupLabel: only.label
+                    }
+                    updateProfile(updated)
+                    await performConnect(updated, flowId)
+                    return
+                }
+
+                if (!res.success && res.error) {
+                    addLog({
+                        profileId: target.id,
+                        profileName: target.name,
+                        level: 'warning',
+                        message: `Could not fetch OpenConnect groups (${res.error}); continuing direct connection...`
+                    })
+                }
+            } catch (error) {
+                if (connectFlowIdRef.current !== flowId) return
+                setIsFetchingOpenConnectGroups(false)
+                addLog({
+                    profileId: target.id,
+                    profileName: target.name,
+                    level: 'warning',
+                    message: `Group probe skipped (${String(error)}); continuing direct connection...`
+                })
+            }
+        }
+
+        await performConnect(target, flowId)
+    }, [addLog, performConnect, updateProfile])
+
+    const confirmOpenConnectGroup = useCallback(async (group: OpenConnectAuthGroup) => {
+        const prompt = openConnectGroupPrompt
+        if (!prompt) return
+        const flowId = connectFlowIdRef.current
+        const updated: VpnProfile = {
+            ...prompt.profile,
+            openConnectGroup: group.value,
+            openConnectGroupLabel: group.label
+        }
+        setOpenConnectGroupPrompt(null)
+        updateProfile(updated)
+        await performConnect(updated, flowId)
+    }, [openConnectGroupPrompt, performConnect, updateProfile])
+
+    const cancelOpenConnectGroup = useCallback(() => {
+        connectFlowIdRef.current++
+        pendingGroupFlowRef.current = false
+        setIsFetchingOpenConnectGroups(false)
+        setOpenConnectGroupPrompt(null)
+        setConnectionState('disconnected')
+    }, [])
 
     const disconnect = useCallback(async () => {
+        connectFlowIdRef.current++
+        const wasWaitingForGroup = pendingGroupFlowRef.current
+        pendingGroupFlowRef.current = false
+        setIsFetchingOpenConnectGroups(false)
+        setOpenConnectGroupPrompt(null)
+        if (wasWaitingForGroup) {
+            setConnectionState('disconnected')
+            return
+        }
+
         setConnectionState('disconnecting')
 
         if (currentProfile) {
@@ -666,10 +795,17 @@ export function VpnProvider({ children }: VpnProviderProps) {
         try { return await apply } finally { applyingRouting.current = null }
     }, [addLog])
 
+    connectRef.current = connect
+    disconnectRef.current = disconnect
+
     const contextValue = useMemo(() => ({
         connectionState,
         currentProfile,
         stats,
+        openConnectGroupPrompt,
+        isFetchingOpenConnectGroups,
+        confirmOpenConnectGroup,
+        cancelOpenConnectGroup,
         profiles,
         addProfile,
         updateProfile,
@@ -699,6 +835,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
         connectionState,
         currentProfile,
         stats,
+        openConnectGroupPrompt,
+        isFetchingOpenConnectGroups,
+        confirmOpenConnectGroup,
+        cancelOpenConnectGroup,
         profiles,
         addProfile,
         updateProfile,

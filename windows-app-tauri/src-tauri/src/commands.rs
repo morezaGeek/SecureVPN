@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Window};
 use tokio::sync::Mutex;
 
 use crate::ipv6::{prefer_ipv6, Ipv6Block};
-use crate::openconnect::{spawn_openconnect, cleanup_openconnect_routes, resolve_host_to_ip};
+use crate::openconnect::{spawn_openconnect, cleanup_openconnect_routes, resolve_host_to_ip, fetch_openconnect_groups};
 use crate::singbox::{build_singbox_batch_test_config, build_singbox_config, run_tcp_ping, spawn_singbox};
 use crate::state::{VpnState, VpnStats};
 
@@ -844,4 +844,25 @@ pub async fn fetch_original_ip() -> Result<String, String> {
         None
     }).await.map_err(|e| e.to_string())?;
     res.ok_or_else(|| "Failed to fetch IP".to_string())
+}
+
+#[tauri::command]
+pub async fn openconnect_fetch_groups(
+    server_address: String,
+    port: u16,
+    skip_certificate_verification: Option<bool>,
+) -> Result<Value, String> {
+    let skip_cert = skip_certificate_verification.unwrap_or(true);
+    match fetch_openconnect_groups(&server_address, port, skip_cert).await {
+        Ok(res) => Ok(json!({
+            "success": true,
+            "groups": res.groups,
+            "promptMessage": res.prompt_message
+        })),
+        Err(e) => Ok(json!({
+            "success": false,
+            "groups": [],
+            "error": e
+        })),
+    }
 }

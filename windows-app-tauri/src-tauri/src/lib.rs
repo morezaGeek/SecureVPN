@@ -146,6 +146,7 @@ pub fn run() {
             vpn_connect,
             vpn_disconnect,
             vpn_is_elevated,
+            openconnect_fetch_groups,
             singbox_test_latency,
             singbox_test_server_ping,
             tcp_ping,

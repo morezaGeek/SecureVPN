@@ -707,6 +707,27 @@ export default function ProfilesScreen() {
                             {formData.protocol === 'openconnect' && (
                                 <div style={{ marginTop: 'var(--spacing-md)', borderTop: '1px solid var(--border)', paddingTop: 'var(--spacing-md)' }}>
                                     <div className="form-group">
+                                        <label className="form-label">Group (Optional)</label>
+                                        <input
+                                            type="text"
+                                            className="form-input"
+                                            placeholder="Selected automatically when connecting"
+                                            value={formData.openConnectGroupLabel || formData.openConnectGroup || ''}
+                                            onChange={e => {
+                                                const v = e.target.value
+                                                setFormData(prev => ({
+                                                    ...prev,
+                                                    openConnectGroup: v || undefined,
+                                                    openConnectGroupLabel: v || undefined
+                                                }))
+                                            }}
+                                        />
+                                        <p className="text-muted" style={{ fontSize: 11, marginTop: 4 }}>
+                                            If the server offers multiple groups, you will be prompted to pick one at connect time.
+                                        </p>
+                                    </div>
+
+                                    <div className="form-group">
                                         <label className="form-checkbox">
                                             <input
                                                 type="checkbox"

@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -16,6 +17,215 @@ use tokio::sync::Mutex;
 use crate::state::{VpnLog, VpnState, VpnStats};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+const ANYCONNECT_USER_AGENT: &str = "AnyConnect Windows 4.10.05085";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenConnectAuthGroup {
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenConnectGroupsResponse {
+    pub groups: Vec<OpenConnectAuthGroup>,
+    pub prompt_message: Option<String>,
+}
+
+fn decode_xml_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(rel_end) = input[i..].find(';') {
+                let entity = &input[i + 1..i + rel_end];
+                let decoded = match entity {
+                    "amp" => Some("&".to_string()),
+                    "lt" => Some("<".to_string()),
+                    "gt" => Some(">".to_string()),
+                    "quot" => Some("\"".to_string()),
+                    "apos" => Some("'".to_string()),
+                    s if s.starts_with("#x") || s.starts_with("#X") => u32::from_str_radix(&s[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .map(|c| c.to_string()),
+                    s if s.starts_with('#') => s[1..]
+                        .parse::<u32>()
+                        .ok()
+                        .and_then(char::from_u32)
+                        .map(|c| c.to_string()),
+                    _ => None,
+                };
+                if let Some(ch) = decoded {
+                    out.push_str(&ch);
+                    i += rel_end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn xml_attr(attrs: &str, name: &str) -> Option<String> {
+    let pattern = format!(r#"(?is)\b{}\s*=\s*(?:"([^"]*)"|'([^']*)')"#, regex::escape(name));
+    let re = Regex::new(&pattern).ok()?;
+    let caps = re.captures(attrs)?;
+    let raw = caps.get(1).or_else(|| caps.get(2))?.as_str();
+    Some(decode_xml_entities(raw).trim().to_string())
+}
+
+pub fn parse_openconnect_groups(xml: &str) -> OpenConnectGroupsResponse {
+    let prompt_message = Regex::new(r"(?is)<message\b[^>]*>(.*?)</message>")
+        .ok()
+        .and_then(|re| re.captures(xml))
+        .and_then(|c| c.get(1))
+        .map(|m| decode_xml_entities(m.as_str()).trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let select_re = Regex::new(r"(?is)<select\b([^>]*)>(.*?)</select>").unwrap();
+    let option_re = Regex::new(r"(?is)<option\b([^>]*)>(.*?)</option>").unwrap();
+    let selected_re = Regex::new(r#"(?i)\bselected(?:\s*=\s*(?:"(?:true|selected|1)"|'(?:true|selected|1)'))?(?:\s|$)"#).unwrap();
+
+    let mut chosen_inner: Option<String> = None;
+    for caps in select_re.captures_iter(xml) {
+        let attrs = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        let inner = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        let select_name = xml_attr(attrs, "name").unwrap_or_default().to_ascii_lowercase();
+        if select_name == "group_list" {
+            chosen_inner = Some(inner.to_string());
+            break;
+        }
+        if chosen_inner.is_none() && (select_name.contains("group") || select_name.is_empty()) {
+            chosen_inner = Some(inner.to_string());
+        }
+    }
+
+    let mut groups = Vec::new();
+    if let Some(inner) = chosen_inner {
+        for caps in option_re.captures_iter(&inner) {
+            let attrs = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let text = decode_xml_entities(caps.get(2).map(|m| m.as_str()).unwrap_or(""))
+                .trim()
+                .to_string();
+            let value = xml_attr(attrs, "value").unwrap_or_else(|| text.clone());
+            let label = if text.is_empty() { value.clone() } else { text };
+            if value.is_empty() && label.is_empty() {
+                continue;
+            }
+            let selected = selected_re.is_match(attrs);
+            if !groups.iter().any(|g: &OpenConnectAuthGroup| g.value == value && g.label == label) {
+                groups.push(OpenConnectAuthGroup { value, label, selected });
+            }
+        }
+    }
+
+    OpenConnectGroupsResponse { groups, prompt_message }
+}
+
+fn build_openconnect_probe_url(server_address: &str, port: u16) -> Result<String, String> {
+    let trimmed = server_address.trim();
+    if trimmed.is_empty() {
+        return Err("Server address is empty".into());
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let (host_part, path_part) = match without_scheme.find('/') {
+        Some(idx) => (&without_scheme[..idx], &without_scheme[idx..]),
+        None => (without_scheme, "/"),
+    };
+    let host_clean = host_part.trim_end_matches('/');
+    let colon_count = host_clean.bytes().filter(|&b| b == b':').count();
+    let has_port = if host_clean.starts_with('[') {
+        host_clean.contains("]:")
+    } else {
+        colon_count == 1
+    };
+    let authority = if has_port {
+        host_clean.to_string()
+    } else if colon_count > 1 && !host_clean.starts_with('[') {
+        format!("[{}]:{}", host_clean, port)
+    } else {
+        format!("{}:{}", host_clean, port)
+    };
+    let path = if path_part.is_empty() { "/" } else { path_part };
+    Ok(format!("https://{}{}", authority, path))
+}
+
+pub async fn fetch_openconnect_groups(
+    server_address: &str,
+    port: u16,
+    skip_cert: bool,
+) -> Result<OpenConnectGroupsResponse, String> {
+    let url = build_openconnect_probe_url(server_address, port)?;
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(skip_cert)
+        .timeout(std::time::Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
+
+    let init_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config-auth client=\"vpn\" type=\"init\"><version who=\"vpn\">4.10.05085</version><device-id>win</device-id><group-access>{}</group-access></config-auth>",
+        url
+    );
+
+    let post_res = client
+        .post(&url)
+        .header("User-Agent", ANYCONNECT_USER_AGENT)
+        .header("X-Transcend-Version", "1")
+        .header("X-Aggregate-Auth", "1")
+        .header("Content-Type", "application/xml")
+        .body(init_xml)
+        .send()
+        .await;
+
+    if let Ok(resp) = post_res {
+        if let Ok(body) = resp.text().await {
+            let parsed = parse_openconnect_groups(&body);
+            if !parsed.groups.is_empty() || body.to_ascii_lowercase().contains("<form") {
+                return Ok(parsed);
+            }
+        }
+    }
+
+    // Fallback: legacy AnyConnect servers that serve the initial XML form on GET /
+    let get_resp = client
+        .get(&url)
+        .header("User-Agent", ANYCONNECT_USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach OpenConnect server: {}", e))?;
+    let body = get_resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read OpenConnect server response: {}", e))?;
+    Ok(parse_openconnect_groups(&body))
+}
+
+pub fn selected_openconnect_authgroup(profile: &Value) -> Option<String> {
+    // openconnect.exe v9.12 matches --authgroup against the XML <option> label text.
+    profile
+        .get("openConnectGroupLabel")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            profile
+                .get("openConnectGroup")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(|s| s.to_string())
+}
 
 #[cfg(windows)]
 fn get_short_path(path: &Path) -> PathBuf {
@@ -176,6 +386,59 @@ fn openconnect_defaults_to_google_dns_and_can_use_the_vpn_resolver() {
     assert_eq!(openconnect_dns_servers(true, ""), google);
     assert_eq!(openconnect_dns_servers(true, "0.0.0.0"), google);
     assert_eq!(openconnect_dns_servers(true, "10.1.1.1"), ("10.1.1.1", None));
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_anyconnect_xml_group_list_and_entities() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<config-auth client="vpn" type="auth-request">
+<auth id="main">
+<message>Please enter your username &amp; password.</message>
+<form method="post" action="/auth">
+<input type="text" name="username" />
+<select name="group_list" label="Group:">
+<option value="us">USA - Washington / Ashburn (Surfshark)</option>
+<option value="fr-par" selected="true">France - Paris (NordVPN)</option>
+<option value="de-fra">Germany &amp; EU</option>
+</select>
+</form></auth></config-auth>"#;
+        let parsed = parse_openconnect_groups(xml);
+        assert_eq!(parsed.prompt_message.as_deref(), Some("Please enter your username & password."));
+        assert_eq!(parsed.groups.len(), 3);
+        assert_eq!(parsed.groups[0], OpenConnectAuthGroup {
+            value: "us".into(),
+            label: "USA - Washington / Ashburn (Surfshark)".into(),
+            selected: false,
+        });
+        assert_eq!(parsed.groups[1], OpenConnectAuthGroup {
+            value: "fr-par".into(),
+            label: "France - Paris (NordVPN)".into(),
+            selected: true,
+        });
+        assert_eq!(parsed.groups[2].label, "Germany & EU");
+    }
+
+    #[test]
+    fn prefers_label_over_value_for_openconnect_cli_authgroup() {
+        let p = json!({ "openConnectGroup": "fr-par", "openConnectGroupLabel": "France - Paris (NordVPN)" });
+        assert_eq!(selected_openconnect_authgroup(&p).as_deref(), Some("France - Paris (NordVPN)"));
+        let p_only_val = json!({ "openConnectGroup": "fr-par" });
+        assert_eq!(selected_openconnect_authgroup(&p_only_val).as_deref(), Some("fr-par"));
+        let p_empty = json!({ "openConnectGroup": "   " });
+        assert_eq!(selected_openconnect_authgroup(&p_empty), None);
+    }
+
+    #[test]
+    fn builds_probe_url_with_default_and_custom_paths() {
+        assert_eq!(build_openconnect_probe_url("open.rahanetmci.com", 443).unwrap(), "https://open.rahanetmci.com:443/");
+        assert_eq!(build_openconnect_probe_url("https://vpn.example.com/custom", 8443).unwrap(), "https://vpn.example.com:8443/custom");
+        assert_eq!(build_openconnect_probe_url("2001:db8::1", 443).unwrap(), "https://[2001:db8::1]:443/");
+    }
 }
 
 pub fn apply_openconnect_routing(
@@ -422,6 +685,10 @@ pub async fn spawn_openconnect(
 
     if !username.is_empty() {
         cmd.arg(format!("--user={}", username));
+    }
+
+    if let Some(auth_group) = selected_openconnect_authgroup(&profile) {
+        cmd.arg(format!("--authgroup={}", auth_group));
     }
 
     if disable_dtls {

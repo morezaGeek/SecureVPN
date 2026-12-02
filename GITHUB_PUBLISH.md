@@ -1,3 +1,8 @@
+## آخرین انتشار Windows 2.0.47 و Android 1.1.16، 2026-12-02
+
+- **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `3c34973`، تگ `v2.0.47`. [ریلیز عمومی v2.0.47](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.47)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.47/SecureVPN-v2.0.47-Setup.exe)، `37,290,358` بایت. SHA256: `7c14959ee22e8bd18e6b567f5499f5187cab760e0f83b0a85ac989458e0af2a9`.
+- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `1c70abc`، تگ `v1.1.16` (`versionCode = 21`). [ریلیز v1.1.16](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.16) شامل ۴ فایل APK تفکیک‌شده (`arm64-v8a`، `armeabi-v7a`، `x86`، `x86_64`) و `SHA256SUMS.txt` (همگی در حالت draft بررسی digest و سپس منتشر شدند). باندل Play `SecureVPN-1.1.16-play.aab` (`105,548,666` بایت، SHA-256: `1969036d7385647f784e0947c570a9c1cac45900e5c28be9a66673b9beb8477a`) در `SecureVPN-Play-1.1.16/` ساخته و اعتبارسنجی شده است.
+
 ## آخرین انتشار Windows 2.0.46 و Android 1.1.15، 2026-11-28
 
 - **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `709c483a17c1c5776d89680f74eb6655eef0b7ce`، تگ `v2.0.46`. [ریلیز عمومی v2.0.46](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.46)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.46/SecureVPN-v2.0.46-Setup.exe)، `37,273,932` بایت. SHA256: `26ba87b5890236231345a6cde7e8510bc971a45754dcc4fbcaa70c767c5189aa`.

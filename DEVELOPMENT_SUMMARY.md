@@ -1,4 +1,4 @@
-> وضعیت فعلی 2026-12-02: هر دو نسخهٔ **Windows `v2.0.47`** (مخزن `morezaGeek/SecureVPN`، کامیت `3c34973`، [ریلیز v2.0.47](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.47)) و **Android `1.1.16` (`versionCode 21`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `1c70abc`، [ریلیز v1.1.16](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.16)) ساخته، تست و روی GitHub منتشر شدند. دکمهٔ اتصال سریع در سایدبار ویندوز (همگام با دکمهٔ اصلی تب Connection) و پشتیبانی کامل Google TV / Android TV به اپ اندروید اضافه شدند. باندل Play `SecureVPN-1.1.16-play.aab` آمادهٔ بارگذاری دستی در Play Console Internal Testing است (حجم `100.66 MiB` بالاتر از سقف `50 MiB` ابزار آپلود مرورگر).
+> وضعیت فعلی 2026-12-02: هر دو نسخهٔ **Windows `v2.0.47`** (مخزن `morezaGeek/SecureVPN`، کامیت `3c34973`، [ریلیز v2.0.47](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.47)) و **Android `1.1.17` (`versionCode 22`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `f8342fd`، [ریلیز v1.1.17](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.17)) ساخته، تست و روی GitHub منتشر شدند. نسخهٔ `1.1.17` شامل پشتیبانی کامل Google TV (`1.1.16`) به‌همراه بازیابی آنی سوکت‌های نیمه‌باز پس از خاموشی صفحه و Doze (از طریق متدهای نیتیو `sing-box-lx`)، تنظیم `tcp_keep_alive`/تایم‌اوت‌ها و میانبر استاندارد **Background Battery Usage** است. باندل Play `SecureVPN-1.1.17-play.aab` آمادهٔ بارگذاری دستی در Play Console Internal Testing است.
 
 > وضعیت تاریخی 2026-11-28: هر دو نسخهٔ **Windows `v2.0.46`** (مخزن `morezaGeek/SecureVPN`، کامیت `709c483`، [ریلیز v2.0.46](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.46)) و **Android `1.1.15` (`versionCode 20`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `864438d`، [ریلیز v1.1.15](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.15)) ساخته، تست و روی GitHub منتشر شدند. قابلیت انتخاب گروه احراز هویت OpenConnect در ابتدای اتصال به هر دو پلتفرم اضافه شد و اشتراک‌گذاری VPN روی LAN/Hotspot در اندروید عیب‌یابی، بازنویسی و ساده‌سازی گردید.
 
@@ -16,6 +16,21 @@
 > ۴. **درخواست کاربر برای نسخهٔ بعد Windows، 2026-10-04:** ابتدا سورس و ریلیز نسخهٔ جدید را روی GitHub منتشر کن؛ سپس از داخل نسخهٔ نصب‌شده (اکنون2.0.36) نشان Update و مسیر دانلود/نصب را تست کن. پیش از این آزمون نسخهٔ جدید را دستی نصب نکن. ترتیب و معیارهای تأیید در GITHUB_PUBLISH.md ثبت شده‌اند.
 
 > **دسترسی GitHub، به‌روزرسانی2026-10-03:** توکن معتبر جدید فقط در فایل محلی `scratch/github-token.private.txt` است؛ برای Antigravity، مسیر و روش انتشار در [GITHUB_PUBLISH.md](GITHUB_PUBLISH.md) ثبت شده‌اند. مقدار توکن وارد Git نشود؛ از توکن‌های قدیمی یا credential store استفاده نشود.
+
+## Android 1.1.17 (versionCode 22) — رفع قطع/کندی VPN پس از خاموشی صفحه و Doze، 2026-12-02
+- **بازیابی آنی بدون WakeLock دائمی:**
+  - افزودن [`SleepRecoveryPolicy.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/SleepRecoveryPolicy.kt) و ثبت گیرنده رویدادهای `ACTION_SCREEN_OFF`، `ACTION_SCREEN_ON`، `ACTION_USER_PRESENT` و `ACTION_DEVICE_IDLE_MODE_CHANGED` در [`VpnConnectionService.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/VpnConnectionService.kt).
+  - اتصال به متدهای نیتیو `sing-box-lx` در [`SingBoxEngine.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/singbox/SingBoxEngine.kt): `recordScreenState()`، `pause()` هنگام ورود به Doze، و `wake()` + `wakeNow()` + `rebindStaleEndpoints()` + `resetNetwork()` + همگام‌سازی اینترفیس پس از خواب طولانی (≥۴۵ ثانیه یا خروج از Doze) بدون قطع‌کردن `tun0`.
+- **Keep-Alive و تایم‌اوت‌ها در [`SingBoxConfigGenerator.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/singbox/SingBoxConfigGenerator.kt):** افزودن `tcp_keep_alive: "30s"` و `tcp_keep_alive_interval: "15s"` روی outboundهای V2Ray/Shadowsocks، تنظیم `idle_timeout: "15s"` و `ping_timeout: "10s"` برای gRPC/HTTP2، و افزایش `reconnect_timeout` OpenConnect به `"300s"`.
+- **تنظیمات باتری در [`SettingsScreen.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/ui/screens/SettingsScreen.kt):** افزودن ردیف Play-safe **Background Battery Usage** با نمایش وضعیت زنده `Unrestricted` / `Optimized`.
+- **تست‌ها و خروجی‌ها:** `:app:testDebugUnitTest`، `:app:testReleaseUnitTest` (شامل [`SleepRecoveryPolicyTest.kt`](scratch/SecureVPN-Android-source/app/src/test/java/com/vpnapp/vpn/SleepRecoveryPolicyTest.kt))، `:app:lintVitalRelease`، `bundletool validate`، `jarsigner -verify` و `audit-bundle-native.py` (`all_64bit_load_and_relro_aligned_16kb: true`) پاس شدند.
+  - باندل Play: `SecureVPN-Play-1.1.17/SecureVPN-1.1.17-play.aab` (`105,555,733` بایت، SHA-256: `1c719af9dfa9d34966f560c96c417d7cdb2854ca29bdbcb37e3c56cb500f8016`).
+  - [ریلیز GitHub v1.1.17](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.17) (`SecureVPN-GitHub-1.1.17/`):
+    - `SecureVPN-1.1.17-arm64-v8a.apk` (`28,797,103` بایت، SHA-256: `2f52abe66a3b2883616556a4ff16f9cde8fd37f789da819243fe46f1ef602761`)
+    - `SecureVPN-1.1.17-armeabi-v7a.apk` (`29,187,017` بایت، SHA-256: `e10f861d602b13e7636d4b93d7f4c5df76a2489c4784db2d662f044c39ce6ecf`)
+    - `SecureVPN-1.1.17-x86.apk` (`31,317,761` بایت، SHA-256: `d86d0e897c69a888eaae831493f232f70aa04e708cdfc2cc3c26990588591631`)
+    - `SecureVPN-1.1.17-x86_64.apk` (`30,561,878` بایت، SHA-256: `77eddda78d93488e0b2a13b9c63e7a6221a381513426565b88006efb98f9b762`)
+    - `SHA256SUMS.txt` (SHA-256: `f69205490d0b1cfb68d5ac29aafb2ccfab620352ba9c0454d2109115c7286450`)
 
 ## Windows v2.0.47 و Android 1.1.16 (versionCode 21) — دکمه اتصال سریع سایدبار ویندوز و پشتیبانی Google TV اندروید، 2026-12-02
 

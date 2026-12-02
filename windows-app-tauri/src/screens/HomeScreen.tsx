@@ -117,6 +117,7 @@ export default function HomeScreen() {
     }, [latencyTestMode, connectionState, isV2rayProtocol, testLatency])
 
     const handleToggleConnection = async () => {
+        if (connectionState === 'disconnecting') return
         if (connectionState === 'connected' || connectionState === 'connecting') {
             await disconnect()
         } else {
@@ -174,12 +175,15 @@ export default function HomeScreen() {
             {/* Connection Button Area */}
             <div className="connection-button-container">
                 <button
+                    type="button"
                     className={getButtonClass()}
                     onClick={handleToggleConnection}
-                    disabled={!currentProfile && connectionState === 'disconnected'}
+                    disabled={(!currentProfile && connectionState === 'disconnected') || connectionState === 'disconnecting'}
+                    aria-pressed={connectionState === 'connected' || connectionState === 'connecting'}
+                    aria-label={connectionState === 'connected' ? 'Disconnect VPN' : connectionState === 'connecting' ? 'Cancel VPN connection' : 'Connect VPN'}
                     title={!currentProfile ? 'Select a profile first' : undefined}
                 >
-                    <Power strokeWidth={1.5} />
+                    <Power strokeWidth={1.5} aria-hidden="true" />
                 </button>
 
                 <div className="connection-status">

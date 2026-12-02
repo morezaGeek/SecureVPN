@@ -195,6 +195,33 @@ async function run(){
  assert.equal(externalOpens,0,'Sidebar manual check must call updater instead of opening releases');
  assert.equal(installs,0,'Checking must not install automatically');
  await flush(()=>button(tree,'Update').props.onClick());assert.equal(installs,1);
- await flush(()=>tree.unmount());console.log('PASS: ping workflows, persistence, bypass save deduplication/serialization/focus and sidebar manual update checking/installation')
+ await flush(()=>tree.unmount());
+ // Sidebar quick-connect button works from Profiles tab and stays synced with HomeScreen.
+ let sidebarConnectCalls = 0, sidebarDisconnectCalls = 0;
+ (api as any).connect = async () => { sidebarConnectCalls++; return { success: true }; };
+ (api as any).disconnect = async () => { sidebarDisconnectCalls++; return { success: true }; };
+ storage.set('vpn-last-screen', 'profiles');
+ storage.set('vpn-selected-profile', 'gozar-1');
+ await flush(() => { app = create(<App />); });
+ const sidebarBtn = () => app.root.findAllByType('button').find((b: any) => b.props.className?.includes('sidebar-connect-card'))!;
+ assert.ok(sidebarBtn(), 'Sidebar quick-connect button is rendered on Profiles screen');
+ assert.equal(sidebarBtn().props['aria-pressed'], false);
+ assert.ok(text(sidebarBtn().children).includes('Connect'));
+ assert.ok(text(sidebarBtn().children).includes('gozar-1'));
+ await flush(() => sidebarBtn().props.onClick());
+ assert.equal(sidebarConnectCalls, 1);
+ assert.equal(sidebarBtn().props['aria-pressed'], true);
+ assert.ok(sidebarBtn().props.className.includes('connected'));
+ assert.ok(text(sidebarBtn().children).includes('Connected'));
+ await flush(() => button(app, 'Connection').props.onClick());
+ const homeBtn = () => app.root.findAllByType('button').find((b: any) => b.props.className?.includes('connection-button'))!;
+ assert.ok(homeBtn().props.className.includes('connected'));
+ assert.equal(homeBtn().props['aria-pressed'], true);
+ await flush(() => homeBtn().props.onClick());
+ assert.equal(sidebarDisconnectCalls, 1);
+ assert.equal(sidebarBtn().props['aria-pressed'], false);
+ assert.ok(sidebarBtn().props.className.includes('disconnected'));
+ await flush(() => app.unmount());
+ console.log('PASS: ping workflows, persistence, bypass save deduplication/serialization/focus, sidebar update, and synced sidebar quick-connect')
 }
 run().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1)})

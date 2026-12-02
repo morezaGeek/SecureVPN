@@ -8,6 +8,7 @@ import LogsScreen from './screens/LogsScreen'
 import { Home, User, Settings, FileText, Minus, Square, X, Shield } from 'lucide-react'
 import { UpdateProvider } from './context/UpdateContext'
 import UpdateButton from './components/UpdateButton'
+import SidebarConnectButton from './components/SidebarConnectButton'
 import OpenConnectGroupDialog from './components/OpenConnectGroupDialog'
 import packageJson from '../package.json'
 
@@ -56,7 +57,7 @@ function App() {
                     {/* Main Layout */}
                     <div className="main-layout">
                         {/* Sidebar */}
-                        <nav className="sidebar">
+                        <nav className="sidebar" aria-label="Primary">
                             <div className="sidebar-nav">
                                 <button
                                     className={`nav-item ${currentScreen === 'home' ? 'active' : ''}`}
@@ -87,6 +88,8 @@ function App() {
                                     <span>Logs</span>
                                 </button>
                             </div>
+
+                            <SidebarConnectButton />
 
                             <div className="sidebar-footer" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px', padding: '0 4px' }}>
                                 <span className="version-text" style={{ fontSize: '0.8rem' }}>

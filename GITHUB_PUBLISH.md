@@ -1,6 +1,9 @@
-## آخرین انتشار Windows 2.0.48 و Android 1.1.19، 2026-12-13
+## آخرین انتشار Windows 2.0.48 و Android 1.1.20، 2026-12-13
 
 - **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `e4d8b099eab68f774fe9ce86ace41ccb98afb637`، تگ `v2.0.48`. [ریلیز عمومی v2.0.48](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.48)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.48/SecureVPN-v2.0.48-Setup.exe)، `47,642,340` بایت. SHA256: `6e3f108ce705009400a9659af5e449babc1f1ac2ea6d2cef79b5e7f458388cad` (فایل draft دانلود مجدد و digest عمومی تأیید شد).
+- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `8481da8d516bb3bab0b077dcaaa857d4dace89be`، تگ `v1.1.20` (`versionCode = 25`). [ریلیز عمومی v1.1.20](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.20) شامل ۴ فایل APK تفکیک‌شده (`arm64-v8a`، `armeabi-v7a`، `x86`، `x86_64`) با هسته‌های 16KB (`sing-box 1.14.9-lx.55` + `Xray-core 26.11.9`) و `SHA256SUMS.txt` (همگی در حالت draft بررسی digest، با `apksigner verify` و `audit-bundle-native.py` تأیید و سپس منتشر شدند؛ فعلاً در Google Play بارگذاری نشده است).
+
+## انتشار پیشین Android 1.1.19، 2026-12-13
 - **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `7180d52`، تگ `v1.1.19` (`versionCode = 24`). [ریلیز v1.1.19](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.19) + منتشرشده در Google Play Internal Testing (`24 / 1.1.19`).
 
 ## انتشار پیشین Windows 2.0.47 و Android 1.1.19، 2026-12-13

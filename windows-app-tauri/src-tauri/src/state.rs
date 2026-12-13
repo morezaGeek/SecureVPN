@@ -24,6 +24,8 @@ pub struct VpnStats {
     pub mtu: Option<u32>,
     #[serde(rename = "transportProtocol", skip_serializing_if = "Option::is_none")]
     pub transport_protocol: Option<String>,
+    #[serde(rename = "activeCore", skip_serializing_if = "Option::is_none")]
+    pub active_core: Option<String>,
 }
 
 impl Default for VpnStats {
@@ -40,6 +42,7 @@ impl Default for VpnStats {
             country_name: None,
             mtu: None,
             transport_protocol: None,
+            active_core: None,
         }
     }
 }

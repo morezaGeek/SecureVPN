@@ -13,6 +13,7 @@ export const PROTOCOL_INFO: Record<VpnProtocol, { displayName: string; descripti
 // sing-box transport types
 export type SingboxTransport = 'tcp' | 'ws' | 'grpc' | 'httpupgrade' | 'xhttp'
 export type SingboxSecurity = 'none' | 'tls' | 'reality'
+export type VpnCorePreference = 'auto' | 'singbox' | 'xray'
 
 // sing-box specific profile configuration
 export interface SingboxProfile {
@@ -53,6 +54,8 @@ export interface SingboxProfile {
     // Reality specific  
     publicKey?: string
     shortId?: string
+    spiderX?: string
+    flow?: string
 
     // Iran IP bypass - routes Iranian IPs directly (not through tunnel)
     bypassIranRoutes?: boolean
@@ -137,6 +140,7 @@ export interface ConnectionStats {
     countryName?: string
     mtu: number
     transportProtocol?: 'TCP' | 'UDP/DTLS'
+    activeCore?: string
 }
 
 // Connection info
@@ -189,6 +193,7 @@ export interface AppSettings {
     preferIpv6: boolean
     openConnectServerDns: boolean
     forceXhttpStreamUp: boolean
+    vpnCore: VpnCorePreference
 }
 
 export const DEFAULT_TUNNEL_DNS_URL = 'https://8.8.8.8/dns-query'
@@ -261,7 +266,8 @@ export function createDefaultSettings(): AppSettings {
         tunnelDnsFakeIp: false,
         preferIpv6: false,
         openConnectServerDns: false,
-        forceXhttpStreamUp: true
+        forceXhttpStreamUp: true,
+        vpnCore: 'auto'
     }
 }
 

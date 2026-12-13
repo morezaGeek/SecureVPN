@@ -583,12 +583,34 @@ fn tunnel_dns_server(endpoint: &str) -> Result<Value, String> {
 }
 
 pub async fn build_singbox_config(profile: &Value, config_path: &Path) -> Result<(), String> {
+    build_singbox_config_with_upstream(profile, config_path, None).await
+}
+
+pub async fn build_singbox_config_with_upstream(
+    profile: &Value,
+    config_path: &Path,
+    xray_upstream: Option<(String, String, u16, Option<(String, String)>)>,
+) -> Result<(), String> {
     let prefer_ipv6 = prefer_ipv6(profile);
     let dns_strategy = if prefer_ipv6 { "prefer_ipv6" } else { "ipv4_only" };
     let dns_url = profile.get("tunnelDnsUrl").and_then(Value::as_str).unwrap_or(DEFAULT_TUNNEL_DNS_URL);
     let proxy_dns = tunnel_dns_server(dns_url)?;
     let use_fake_ip = profile.get("tunnelDnsFakeIp").and_then(Value::as_bool).unwrap_or(false);
-    let (raw_server_address, server_ip, outbound) = build_singbox_outbound(profile).await?;
+    let is_xray_bridge = xray_upstream.is_some();
+    let (raw_server_address, server_ip, outbound, extra_download_target) =
+        if let Some((raw_addr, ip, socks_port, extra_dl)) = xray_upstream {
+            let socks_outbound = json!({
+                "type": "socks",
+                "tag": "proxy",
+                "server": "127.0.0.1",
+                "server_port": socks_port,
+                "version": "5"
+            });
+            (raw_addr, ip, socks_outbound, extra_dl)
+        } else {
+            let (raw_addr, ip, out) = build_singbox_outbound(profile).await?;
+            (raw_addr, ip, out, None)
+        };
     if !prefer_ipv6 {
         if server_ip.parse::<std::net::Ipv6Addr>().is_ok() {
             return Err("Enable Prefer IPv6 to use this VPN server address".into());
@@ -681,6 +703,12 @@ pub async fn build_singbox_config(profile: &Value, config_path: &Path) -> Result
             "server": "direct-dns"
         })
     ];
+    if let Some((ref dl_host, _)) = extra_download_target {
+        dns_rules.push(json!({
+            "domain": [dl_host],
+            "server": "direct-dns"
+        }));
+    }
 
     if !custom_domains.is_empty() {
         dns_rules.push(json!({
@@ -724,6 +752,18 @@ pub async fn build_singbox_config(profile: &Value, config_path: &Path) -> Result
     if let Some(cidr) = server_cidr(&server_ip) {
         route_exclude_addresses.push(json!(cidr));
     }
+    if is_xray_bridge {
+        if !route_exclude_addresses.iter().any(|v| v == "127.0.0.0/8" || v == "127.0.0.1/32") {
+            route_exclude_addresses.push(json!("127.0.0.1/32"));
+        }
+        if let Some((_, ref dl_ip)) = extra_download_target {
+            if let Some(cidr) = server_cidr(dl_ip) {
+                if !route_exclude_addresses.iter().any(|v| v == &cidr) {
+                    route_exclude_addresses.push(json!(cidr));
+                }
+            }
+        }
+    }
 
     let mut route_rules = vec![
         json!({
@@ -735,6 +775,12 @@ pub async fn build_singbox_config(profile: &Value, config_path: &Path) -> Result
     ];
     if !prefer_ipv6 {
         route_rules.insert(0, json!({ "ip_version": 6, "action": "reject" }));
+    }
+    if is_xray_bridge {
+        route_rules.push(json!({ "ip_cidr": ["127.0.0.1/32"], "outbound": "direct" }));
+        if let Some((ref dl_host, ref dl_ip)) = extra_download_target {
+            route_rules.extend(server_direct_rules(dl_host, dl_ip));
+        }
     }
     route_rules.extend(server_direct_rules(&raw_server_address, &server_ip));
 
@@ -857,7 +903,9 @@ pub async fn build_singbox_config(profile: &Value, config_path: &Path) -> Result
         }
     });
 
-    configure_ech_dns(&mut full_config, std::slice::from_ref(profile))?;
+    if !is_xray_bridge {
+        configure_ech_dns(&mut full_config, std::slice::from_ref(profile))?;
+    }
     if !prefer_ipv6 {
         full_config["dns"]["rules"].as_array_mut().unwrap().insert(0,
             json!({ "query_type": "AAAA", "action": "predefined", "rcode": "NOERROR" }));
@@ -967,9 +1015,12 @@ pub async fn spawn_singbox(
     let app_clone3 = app.clone();
     tokio::spawn(async move {
         let status = child.wait().await;
+        if session_id.load(Ordering::SeqCst) != session { return; }
+        let app_state = app_clone3.state::<crate::commands::AppState>();
+        crate::commands::kill_active_pids(&app_state).await;
         let mut state = vpn_state.lock().await;
         if session_id.load(Ordering::SeqCst) != session { return; }
-        app_clone3.state::<crate::commands::AppState>().ipv6_block.lock().await.take();
+        app_state.ipv6_block.lock().await.take();
         is_running_clone.store(false, Ordering::SeqCst);
         crate::commands::clear_app_system_proxy();
         *state = VpnState::default();
@@ -1415,5 +1466,55 @@ mod tests {
 
         let _ = child.kill().await;
         let _ = std::fs::remove_file(&cfg_path);
+    }
+
+    #[tokio::test]
+    async fn dual_core_tun_bridge_config_validates_with_bundled_singbox_and_excludes_loopback_and_server() {
+        let config_path = std::env::temp_dir().join(format!("securevpn-dual-bridge-{}.json", std::process::id()));
+        let profile = json!({
+            "protocol": "vless",
+            "serverAddress": "cdn.example.com",
+            "port": 443,
+            "vpnCore": "xray",
+            "bypassPrivateIps": false,
+            "singboxConfig": {
+                "uuid": "00000000-0000-4000-8000-000000000001",
+                "transport": "xhttp",
+                "security": "tls"
+            }
+        });
+        build_singbox_config_with_upstream(
+            &profile,
+            &config_path,
+            Some((
+                "cdn.example.com".into(),
+                "198.51.100.42".into(),
+                20810,
+                Some(("dl.example.com".into(), "198.51.100.99".into())),
+            )),
+        )
+        .await
+        .unwrap();
+
+        let bundled_core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/singbox/sing-box.exe");
+        if bundled_core.is_file() {
+            let check = Command::new(&bundled_core)
+                .args(["check", "-c"])
+                .arg(&config_path)
+                .output()
+                .await
+                .unwrap();
+            assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+        }
+
+        let config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+        assert_eq!(config["outbounds"][0]["type"], "socks");
+        assert_eq!(config["outbounds"][0]["server"], "127.0.0.1");
+        assert_eq!(config["outbounds"][0]["server_port"], 20810);
+        let excluded = config["inbounds"][0]["route_exclude_address"].as_array().unwrap();
+        assert!(excluded.contains(&json!("127.0.0.1/32")));
+        assert!(excluded.contains(&json!("198.51.100.42/32")));
+        assert!(excluded.contains(&json!("198.51.100.99/32")));
+        let _ = std::fs::remove_file(&config_path);
     }
 }

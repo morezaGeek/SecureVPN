@@ -46,6 +46,9 @@ export function setupTauriBridge() {
         getVpnState: async () => {
             return await invoke('vpn_get_state')
         },
+        getCoreVersions: async () => {
+            return await invoke('vpn_get_core_versions')
+        },
         connect: async (profile: any) => {
             return await invoke('vpn_connect', { profile })
         },

@@ -27,7 +27,7 @@ let pending:((result:any)=>void)[]=[]
 let latencyPending:((result:any)=>void)[]=[]
 const api={onVpnStateChanged:(fn:any)=>{vpnListener=fn;return ()=>{if(vpnListener===fn)vpnListener=()=>{}}},onVpnLog(){},onTrayConnect(){},onTrayDisconnect(){},onPingResult:(fn:any)=>pingListener=fn,
  batchRealDelay:(profiles:any[],url:any,requestId:string)=>{calls.push({ids:profiles.map(p=>p.id),requestId});return new Promise(resolve=>pending.push(resolve))},
- cancelPingTests:async()=>{},testLatency:()=>new Promise(resolve=>latencyPending.push(resolve)),fetchOriginalIp:async()=>null,
+ cancelPingTests:async()=>{},testLatency:()=>new Promise(resolve=>latencyPending.push(resolve)),fetchOriginalIp:async()=>'5.123.45.67',
  tcpPing:async()=>({success:true,latency:41}),httpPing:async()=>({success:true,latency:42})}
 ;(window as any).electronAPI=api
 const flush=async(fn?:()=>any)=>{await act(async()=>{await fn?.();await Promise.resolve()})}
@@ -121,10 +121,18 @@ async function run(){
  await flush(()=>latencyPending.shift()!({success:true,latency:997}));assert.ok(!text(tree.toJSON()).includes('997ms'))
  await flush(()=>latencyPending.shift()!({success:true,latency:88}));assert.ok(text(tree.toJSON()).includes('88ms'))
  const liveStats={uploadSpeed:8192,downloadSpeed:65536,totalUploaded:3000000,totalDownloaded:8000000,connectedTime:125000,privateIp:'172.19.0.1',publicIp:'1.2.3.4',mtu:1400};
- await flush(()=>vpnListener({status:'connected',profile:fixtures[2],stats:liveStats}));assert.ok(text(tree.toJSON()).includes('2:05'));
+ await flush(()=>vpnListener({status:'connected',profile:fixtures[2],stats:liveStats}));
+ const liveHomeText=text(tree.toJSON());
+ assert.ok(liveHomeText.includes('2:05'));
+ assert.ok(liveHomeText.includes('Session Data Usage')&&liveHomeText.includes('10.49 MB')&&liveHomeText.includes('7.63 MB')&&liveHomeText.includes('2.86 MB'),'Session Data Usage card shows Total, Downloaded, and Uploaded');
  await flush(()=>tree.update(<VpnProvider><Capture/></VpnProvider>));
  await flush(()=>vpnListener({status:'connected',profile:fixtures[2],stats:{...liveStats,connectedTime:126000,downloadSpeed:131072}}));
- await flush(()=>tree.update(<VpnProvider><Capture/><HomeScreen/></VpnProvider>));assert.ok(text(tree.toJSON()).includes('2:06'),'Tab remount uses service clock');assert.equal(context.stats.downloadSpeed,131072);
+ await flush(()=>tree.update(<VpnProvider><Capture/><HomeScreen/></VpnProvider>));
+ const remountedHomeText=text(tree.toJSON());
+ assert.ok(remountedHomeText.includes('2:06'),'Tab remount uses service clock');
+ assert.ok(remountedHomeText.includes('5.123.45.67'),'Original IP persists across tab remount while connected');
+ assert.equal(tree.root.findAll((n:any)=>n.props?.className==='usage-ratio-bar').length,0,'Usage ratio bar is removed');
+ assert.equal(context.stats.downloadSpeed,131072);
  await flush(()=>tree.unmount());
  let recovery:any;(api as any).getVpnState=()=>new Promise(resolve=>recovery=resolve);
  await flush(()=>{tree=create(<VpnProvider><Capture/></VpnProvider>)});

@@ -1,5 +1,5 @@
 import { useVpn } from '../context/VpnContext'
-import { Power, ArrowUp, ArrowDown, Clock, Globe, Shield, MapPin, Zap, Server } from 'lucide-react'
+import { Power, ArrowUp, ArrowDown, Clock, Globe, Shield, MapPin, Zap, Cpu, Activity, HardDrive } from 'lucide-react'
 import { formatBytes, formatBits, formatDuration } from '../types'
 import { getFlag } from '../components/Flags'
 import { useEffect, useState, useRef, useCallback } from 'react'
@@ -10,24 +10,12 @@ import SubscriptionBadge from '../components/SubscriptionBadge'
 type LatencyTestMode = 'manual' | '1s' | '5s' | '30s' | '60s'
 
 export default function HomeScreen() {
-    const { connectionState, currentProfile, stats, profiles, subscriptions, selectProfile, connect, disconnect, isFetchingOpenConnectGroups } = useVpn()
+    const { connectionState, currentProfile, stats, originalIp, profiles, subscriptions, selectProfile, connect, disconnect, isFetchingOpenConnectGroups } = useVpn()
     const orderedProfiles = orderProfilesBySubscription(profiles, subscriptions)
     const [latency, setLatency] = useState<number | null>(null)
     const [isTestingLatency, setIsTestingLatency] = useState(false)
     const [latencyTestMode, setLatencyTestMode] = useState<LatencyTestMode>('manual')
-    const [realPublicIp, setRealPublicIp] = useState<string | null>(null)
     const latencyIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
-
-    // Fetch real public IP when disconnected
-    useEffect(() => {
-        if (connectionState === 'disconnected' && !realPublicIp) {
-            if (window.electronAPI && window.electronAPI.fetchOriginalIp) {
-                window.electronAPI.fetchOriginalIp().then(ip => {
-                    if (ip) setRealPublicIp(ip)
-                }).catch(() => {})
-            }
-        }
-    }, [connectionState, realPublicIp])
 
     // Check if current profile is V2ray protocol
     const isV2rayProtocol = currentProfile?.protocol &&
@@ -157,10 +145,17 @@ export default function HomeScreen() {
 
     const getPingColor = (value: number | null) => {
         if (value === null || value < 0) return undefined
-        if (value < 100) return '#4ade80' // green
-        if (value < 300) return '#fbbf24' // yellow
-        return '#ef4444' // red
+        if (value < 100) return 'var(--ping-good)'
+        if (value < 300) return 'var(--ping-medium)'
+        return 'var(--ping-bad)'
     }
+
+    const totalDownloaded = Math.max(0, stats.totalDownloaded || 0)
+    const totalUploaded = Math.max(0, stats.totalUploaded || 0)
+    const totalTraffic = totalDownloaded + totalUploaded
+    const detailEndpoint = connectionState === 'connected'
+        ? (stats.publicIp || stats.privateIp)
+        : currentProfile?.serverAddress
 
     return (
         <div className="home-screen">
@@ -199,12 +194,65 @@ export default function HomeScreen() {
                             {currentProfile.protocol === 'openconnect' && (currentProfile.openConnectGroupLabel || currentProfile.openConnectGroup)
                                 ? ` • ${currentProfile.openConnectGroupLabel || currentProfile.openConnectGroup}`
                                 : ''}
-                            {' • '}{connectionState === 'connected' ? stats.publicIp : currentProfile.serverAddress}
+                            {detailEndpoint ? ` • ${detailEndpoint}` : ''}
                             {' '}<SubscriptionBadge profile={currentProfile} subscriptions={subscriptions} />
                         </p>
                     )}
                 </div>
             </div>
+
+            {/* Prominent Session Data Usage Hero Card */}
+            {(connectionState === 'connected' || connectionState === 'connecting') && (
+                <section className="usage-highlight-card" aria-label="Session data usage">
+                    <div className="usage-card-header">
+                        <span className="usage-card-title">
+                            <Activity size={14} aria-hidden="true" />
+                            <span>Session Data Usage</span>
+                        </span>
+                        <span className="usage-card-pill">
+                            {connectionState === 'connected' ? 'Live' : 'Starting'}
+                        </span>
+                    </div>
+
+                    <div className="usage-metrics-grid">
+                        <div className="usage-metric usage-metric-total">
+                            <div className="usage-metric-label">
+                                <span className="usage-icon-badge total" aria-hidden="true">
+                                    <HardDrive size={12} />
+                                </span>
+                                <span>Total</span>
+                            </div>
+                            <div className="usage-metric-value total">
+                                {formatBytes(totalTraffic)}
+                            </div>
+                        </div>
+
+                        <div className="usage-metric usage-metric-down">
+                            <div className="usage-metric-label">
+                                <span className="usage-icon-badge down" aria-hidden="true">
+                                    <ArrowDown size={12} />
+                                </span>
+                                <span>Downloaded</span>
+                            </div>
+                            <div className="usage-metric-value down">
+                                {formatBytes(totalDownloaded)}
+                            </div>
+                        </div>
+
+                        <div className="usage-metric usage-metric-up">
+                            <div className="usage-metric-label">
+                                <span className="usage-icon-badge up" aria-hidden="true">
+                                    <ArrowUp size={12} />
+                                </span>
+                                <span>Uploaded</span>
+                            </div>
+                            <div className="usage-metric-value up">
+                                {formatBytes(totalUploaded)}
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            )}
 
             {/* Integrated Stats Grid - Shown when connected or connecting */}
             {(connectionState === 'connected' || connectionState === 'connecting') && (
@@ -246,19 +294,20 @@ export default function HomeScreen() {
                         </div>
                         <div className="stat-label-compact">Live Ping</div>
                     </div>
-                    <div className="stat-card stat-card-compact" style={{ gridColumn: '1 / -1', flexDirection: 'row', gap: '12px', justifyContent: 'center' }}>
-                        <Shield size={14} className="stat-icon stat-icon-compact" style={{ marginBottom: 0 }} />
-                        <div className="stat-label-compact" style={{ fontSize: '11px' }}>Original IP:</div>
-                        <div className="stat-value-xs" style={{ fontSize: '12px' }}>{realPublicIp || '—'}</div>
+                    <div className="stat-card stat-card-compact session-meta-row">
+                        <span className="session-meta-item">
+                            <Shield size={14} className="stat-icon stat-icon-compact" style={{ marginBottom: 0 }} aria-hidden="true" />
+                            <span className="stat-label-compact" style={{ fontSize: '11px', marginTop: 0 }}>Original IP:</span>
+                            <span className="stat-value-xs" style={{ fontSize: '12px' }}>{originalIp || '—'}</span>
+                        </span>
+                        {stats.activeCore && (
+                            <span className="session-meta-item session-meta-divider">
+                                <Cpu size={13} className="stat-icon stat-icon-compact" style={{ marginBottom: 0 }} aria-hidden="true" />
+                                <span className="stat-label-compact" style={{ fontSize: '11px', marginTop: 0 }}>Core:</span>
+                                <span className="stat-value-xs" style={{ fontSize: '12px' }}>{stats.activeCore}</span>
+                            </span>
+                        )}
                     </div>
-                </div>
-            )}
-
-            {/* Compact Total Traffic Info */}
-            {connectionState === 'connected' && (
-                <div className="traffic-stats">
-                    <span>Total ↓: {formatBytes(stats.totalDownloaded)}</span>
-                    <span>Total ↑: {formatBytes(stats.totalUploaded)}</span>
                 </div>
             )}
 

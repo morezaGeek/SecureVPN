@@ -87,7 +87,9 @@ export function parseVlessLink(link: string): ParsedLink | null {
             extra,
             // Reality
             publicKey: params.get('pbk') || undefined,
-            shortId: params.get('sid') || undefined
+            shortId: params.get('sid') || undefined,
+            spiderX: params.get('spx') || undefined,
+            flow: params.get('flow') || undefined
         }
 
         return { protocol: 'vless', name, config }
@@ -277,6 +279,8 @@ export function generateShareLink(protocol: VpnProtocol, name: string, config: S
             if (config.extra) params.set('extra', JSON.stringify(config.extra))
             if (config.publicKey) params.set('pbk', config.publicKey)
             if (config.shortId) params.set('sid', config.shortId)
+            if (config.spiderX) params.set('spx', config.spiderX)
+            if (config.flow) params.set('flow', config.flow)
 
             return `vless://${config.uuid}@${host}:${config.port}?${params.toString()}#${encodeURIComponent(name)}`
         }

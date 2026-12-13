@@ -1,14 +1,27 @@
 import { useState, useEffect, useRef } from 'react'
 import { useVpn } from '../context/VpnContext'
 import { useTheme } from '../context/ThemeContext'
-import { Sun, Moon, Bell, Shield, Globe, Network, Check, Save } from 'lucide-react'
+import { Sun, Moon, Bell, Shield, Globe, Network, Check, Save, Cpu } from 'lucide-react'
 import UpdateButton from '../components/UpdateButton'
 import TunnelDnsSettings from '../components/TunnelDnsSettings'
 import packageJson from '../../package.json'
+import type { VpnCorePreference } from '../types'
 
 export default function SettingsScreen() {
     const { settings, updateSettings, connectionState } = useVpn()
     const { theme, toggleTheme } = useTheme()
+    const [coreVersions, setCoreVersions] = useState<{ singbox: string | null; xray: string | null }>({
+        singbox: null,
+        xray: null
+    })
+
+    useEffect(() => {
+        let active = true
+        window.electronAPI?.getCoreVersions?.()
+            .then(v => { if (active && v) setCoreVersions(v) })
+            .catch(() => {})
+        return () => { active = false }
+    }, [])
 
     const [bypassDomainsInput, setBypassDomainsInput] = useState<string>('')
     const [bypassIpsInput, setBypassIpsInput] = useState<string>('')
@@ -171,6 +184,32 @@ export default function SettingsScreen() {
 
                 <div className="settings-row">
                     <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="vpn-core-select" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Cpu size={18} />
+                            VPN Core Engine (Dual-Core)
+                        </label>
+                        <span className="settings-label-description" id="vpn-core-description">
+                            <b>Auto (Recommended)</b>: Uses Xray-core for XHTTP and sing-box for all other protocols.<br />
+                            <b>sing-box ({coreVersions.singbox || '1.14.9-lx.55'})</b>: Native single-core TUN for all V2Ray &amp; Hysteria2 links.<br />
+                            <b>Xray-core ({coreVersions.xray || '26.11.9'})</b>: Uses Xray for VLESS/VMess/Trojan/SS with sing-box WinTun bridge (Hysteria2 stays on sing-box).
+                        </span>
+                    </div>
+                    <select
+                        id="vpn-core-select"
+                        aria-describedby="vpn-core-description"
+                        className="form-input form-select"
+                        style={{ width: 'auto' }}
+                        value={settings.vpnCore || 'auto'}
+                        onChange={e => { void updateSettings({ vpnCore: e.target.value as VpnCorePreference }) }}
+                    >
+                        <option value="auto">Auto (Xray for XHTTP, sing-box for rest)</option>
+                        <option value="singbox">sing-box ({coreVersions.singbox || '1.14.9-lx.55'})</option>
+                        <option value="xray">Xray-core ({coreVersions.xray || '26.11.9'}) + sing-box TUN</option>
+                    </select>
+                </div>
+
+                <div className="settings-row">
+                    <div className="settings-label">
                         <span className="settings-label-text">TCP No Delay</span>
                         <span className="settings-label-description">Disable Nagle's algorithm for lower latency</span>
                     </div>
@@ -299,7 +338,7 @@ export default function SettingsScreen() {
                 </div>
 
                 {/* Custom Domains Bypass List */}
-                <div style={{ marginTop: 'var(--spacing-lg)', background: 'rgba(255, 255, 255, 0.02)', padding: '16px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.05)' }}>
+                <div style={{ marginTop: 'var(--spacing-lg)', background: 'var(--bg-card)', padding: '16px', borderRadius: '12px', border: '1px solid var(--border-color)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                         <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '6px', margin: 0, fontWeight: 600 }}>
                             <Globe size={16} />
@@ -351,7 +390,7 @@ export default function SettingsScreen() {
                 </div>
 
                 {/* Custom IPs Bypass List */}
-                <div style={{ marginTop: 'var(--spacing-lg)', background: 'rgba(255, 255, 255, 0.02)', padding: '16px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.05)' }}>
+                <div style={{ marginTop: 'var(--spacing-lg)', background: 'var(--bg-card)', padding: '16px', borderRadius: '12px', border: '1px solid var(--border-color)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                         <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '6px', margin: 0, fontWeight: 600 }}>
                             <Network size={16} />
@@ -420,6 +459,9 @@ export default function SettingsScreen() {
                             Secure VPN
                         </h3>
                         <p style={{ color: 'var(--text-secondary)' }}>Version {packageJson.version}</p>
+                        <p style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 4 }}>
+                            Cores: sing-box {coreVersions.singbox || '1.14.9-lx.55'} · Xray-core {coreVersions.xray || '26.11.9'}
+                        </p>
                         <div style={{ marginTop: 'var(--spacing-md)' }}>
                             <UpdateButton />
                         </div>

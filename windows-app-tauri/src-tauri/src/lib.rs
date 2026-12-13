@@ -8,6 +8,7 @@ mod ipv6;
 mod singbox;
 mod state;
 mod updater;
+mod xray;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -32,9 +33,11 @@ pub fn run() {
     let app_state = AppState {
         vpn_state: Arc::new(Mutex::new(VpnState::default())),
         active_pid: Arc::new(Mutex::new(None)),
+        active_pids: Arc::new(Mutex::new(Vec::new())),
         ipv6_block: Mutex::new(None),
         is_running: Arc::new(AtomicBool::new(false)),
         session: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        original_ip: Arc::new(Mutex::new(None)),
     };
 
     tauri::Builder::default()
@@ -52,6 +55,16 @@ pub fn run() {
         .setup(|app| {
             // Ensure system proxy is cleared on startup
             commands::clear_app_system_proxy();
+
+            // Pre-fetch direct Original IP in parallel right at startup before the user connects.
+            {
+                let state = app.state::<AppState>();
+                let orig_ip = state.original_ip.clone();
+                let is_running = state.is_running.clone();
+                tauri::async_runtime::spawn(async move {
+                    commands::prefetch_original_ip(orig_ip, is_running).await;
+                });
+            }
 
             // Build Initial Tray Menu
             let start_item = MenuItem::with_id(app, "start_vpn", "Start VPN", true, None::<&str>)?;
@@ -143,6 +156,7 @@ pub fn run() {
             app_maximize,
             app_close,
             vpn_get_state,
+            vpn_get_core_versions,
             vpn_connect,
             vpn_disconnect,
             vpn_is_elevated,

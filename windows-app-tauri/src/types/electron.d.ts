@@ -11,6 +11,7 @@ export interface VpnState {
         publicIp: string
         mtu?: number
         transportProtocol?: 'TCP' | 'UDP/DTLS'
+        activeCore?: string
     }
 }
 
@@ -31,6 +32,7 @@ export interface ElectronAPI {
     maximize: () => Promise<void>
     close: () => Promise<void>
     getVpnState: () => Promise<VpnState>
+    getCoreVersions?: () => Promise<{ singbox: string | null; xray: string | null }>
     connect: (profile: any) => Promise<{ success: boolean; error?: string }>
     disconnect: () => Promise<{ success: boolean; error?: string }>
     fetchOpenConnectGroups?: (serverAddress: string, port: number, skipCertificateVerification?: boolean) => Promise<{

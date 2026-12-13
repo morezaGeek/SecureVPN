@@ -4,16 +4,16 @@
 }
 
 .profiles-screen {
-    --config-bg: #000;
-    --config-text: #fff;
-    --config-muted: #b7b7b7;
-    --config-line: #373737;
-    --config-hover: #181818;
-    --config-focus: #64b5ff;
-    --ping-blue: #64b5ff;
-    --ping-green: #62dc86;
-    --ping-yellow: #ffd54f;
-    --ping-red: #ff6b6b;
+    --config-bg: #1e222c;
+    --config-text: #f1f5f9;
+    --config-muted: #94a3b8;
+    --config-line: #2f3545;
+    --config-hover: #282e3c;
+    --config-focus: #60a5fa;
+    --ping-blue: #60a5fa;
+    --ping-green: #4ade80;
+    --ping-yellow: #fbbf24;
+    --ping-red: #f87171;
     height: 100%;
     display: flex;
     flex-direction: column;

@@ -6,6 +6,7 @@ interface VpnContextType {
     connectionState: ConnectionState
     currentProfile: VpnProfile | null
     stats: ConnectionStats
+    originalIp: string | null
 
     // OpenConnect group prompt
     openConnectGroupPrompt: OpenConnectGroupPrompt | null
@@ -66,6 +67,7 @@ interface VpnProviderProps {
 export function VpnProvider({ children }: VpnProviderProps) {
     const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected')
     const [currentProfile, setCurrentProfile] = useState<VpnProfile | null>(null)
+    const [originalIp, setOriginalIp] = useState<string | null>(null)
     const [stats, setStats] = useState<ConnectionStats>({
         uploadSpeed: 0,
         downloadSpeed: 0,
@@ -237,6 +239,43 @@ export function VpnProvider({ children }: VpnProviderProps) {
             }
         }
     }, [])
+
+    // Fetch & preserve real public IP at app level so tab switches never wipe it.
+    useEffect(() => {
+        if (originalIp || !window.electronAPI?.fetchOriginalIp) return
+        if (connectionState !== 'disconnected' && connectionState !== 'connected') return
+
+        let cancelled = false
+        let retryTimer: ReturnType<typeof setTimeout> | null = null
+        const retryDelays = connectionState === 'disconnected' ? [2500, 6000] : []
+        let attempt = 0
+
+        const runFetch = () => {
+            window.electronAPI?.fetchOriginalIp?.().then(ip => {
+                if (cancelled) return
+                const trimmed = (ip || '').trim()
+                if (trimmed) {
+                    setOriginalIp(trimmed)
+                    return
+                }
+                if (attempt < retryDelays.length && connectionStateRef.current === 'disconnected') {
+                    const delay = retryDelays[attempt++]
+                    retryTimer = setTimeout(runFetch, delay)
+                }
+            }).catch(() => {
+                if (!cancelled && attempt < retryDelays.length && connectionStateRef.current === 'disconnected') {
+                    const delay = retryDelays[attempt++]
+                    retryTimer = setTimeout(runFetch, delay)
+                }
+            })
+        }
+
+        runFetch()
+        return () => {
+            cancelled = true
+            if (retryTimer) clearTimeout(retryTimer)
+        }
+    }, [connectionState, originalIp])
 
     // Sync system tray menu whenever profiles or connection state changes
     useEffect(() => {
@@ -471,7 +510,12 @@ export function VpnProvider({ children }: VpnProviderProps) {
         try {
             if (mode === 'real') {
                 const force = settingsRef.current.forceXhttpStreamUp
-                const results = await api.batchRealDelay(targets.map(p => withEffectiveXhttpMode(p, force)), undefined, requestId)
+                const vpnCore = settingsRef.current.vpnCore || 'auto'
+                const results = await api.batchRealDelay(
+                    targets.map(p => ({ ...withEffectiveXhttpMode(p, force), vpnCore })),
+                    undefined,
+                    requestId
+                )
                 for (const p of targets) acceptPing(p.id, results[p.id] ?? -1, p.protocol === 'openconnect' ? 'tcp' : 'real', requestId)
             } else {
                 for (let i = 0; i < targets.length && pingRun.current?.id === requestId; i += 4) {
@@ -541,6 +585,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     tunnelDnsFakeIp: activeSettings.tunnelDnsFakeIp,
                     preferIpv6: activeSettings.preferIpv6,
                     openConnectServerDns: activeSettings.openConnectServerDns,
+                    vpnCore: activeSettings.vpnCore || 'auto',
                     singboxConfig: effective.singboxConfig ? {
                         ...effective.singboxConfig,
                         mtu: activeSettings.mtuSize, // Pass MTU from app settings
@@ -758,7 +803,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
         const merged = { ...previous, ...newSettings }
         settingsRef.current = merged
         setSettings(merged)
-        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp']
+        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore']
         if (!changed.some(key => routingKeys.includes(key)) || connectionStateRef.current !== 'connected' || !window.electronAPI) return true
         pendingRouting.current = merged
         if (applyingRouting.current) return applyingRouting.current
@@ -777,6 +822,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     tunnelDnsFakeIp: snapshot.tunnelDnsFakeIp,
                     preferIpv6: snapshot.preferIpv6,
                     openConnectServerDns: snapshot.openConnectServerDns,
+                    vpnCore: snapshot.vpnCore || 'auto',
                     singboxConfig: profile.singboxConfig ? { ...profile.singboxConfig, ...routing, mtu: snapshot.mtuSize, tunStack: snapshot.tunStack } : undefined }
                 try {
                     addLog({ profileId: profile.id, profileName: profile.name, level: 'info', message: 'Applying updated bypass rules...' })
@@ -802,6 +848,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
         connectionState,
         currentProfile,
         stats,
+        originalIp,
         openConnectGroupPrompt,
         isFetchingOpenConnectGroups,
         confirmOpenConnectGroup,
@@ -835,6 +882,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
         connectionState,
         currentProfile,
         stats,
+        originalIp,
         openConnectGroupPrompt,
         isFetchingOpenConnectGroups,
         confirmOpenConnectGroup,

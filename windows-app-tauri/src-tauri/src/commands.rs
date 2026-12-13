@@ -8,15 +8,33 @@ use tokio::sync::Mutex;
 
 use crate::ipv6::{prefer_ipv6, Ipv6Block};
 use crate::openconnect::{spawn_openconnect, cleanup_openconnect_routes, resolve_host_to_ip, fetch_openconnect_groups};
-use crate::singbox::{build_singbox_batch_test_config, build_singbox_config, run_tcp_ping, spawn_singbox};
-use crate::state::{VpnState, VpnStats};
+use crate::singbox::{build_singbox_batch_test_config, build_singbox_config, build_singbox_config_with_upstream, resolve_hostname_to_ip, run_tcp_ping, spawn_singbox};
+use crate::state::{VpnLog, VpnState, VpnStats};
+use crate::xray::{ActiveEngine, build_xray_batch_test_config, build_xray_config, detect_core_version, extra_download_host, resolve_engine, spawn_xray};
 
 pub struct AppState {
     pub vpn_state: Arc<Mutex<VpnState>>,
     pub active_pid: Arc<Mutex<Option<u32>>>,
+    pub active_pids: Arc<Mutex<Vec<u32>>>,
     pub(crate) ipv6_block: Mutex<Option<Ipv6Block>>,
     pub is_running: Arc<AtomicBool>,
     pub session: Arc<AtomicU64>,
+    pub original_ip: Arc<Mutex<Option<String>>>,
+}
+
+pub async fn kill_active_pids(state: &AppState) {
+    let mut pids = state.active_pids.lock().await;
+    for pid in pids.drain(..) {
+        let _ = hidden_command("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .output();
+    }
+    let mut primary = state.active_pid.lock().await;
+    if let Some(pid) = primary.take() {
+        let _ = hidden_command("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .output();
+    }
 }
 
 pub use crate::system_proxy::clear_app_system_proxy;
@@ -48,16 +66,26 @@ pub async fn app_maximize(window: Window) -> Result<(), String> {
 #[tauri::command]
 pub async fn app_close(window: Window, state: State<'_, AppState>) -> Result<(), String> {
     clear_app_system_proxy();
-    let mut pid_lock = state.active_pid.lock().await;
-    if let Some(pid) = *pid_lock {
-        let _ = hidden_command("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .output();
-        *pid_lock = None;
-    }
+    kill_active_pids(&state).await;
     state.is_running.store(false, Ordering::SeqCst);
     state.ipv6_block.lock().await.take();
     window.close().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn vpn_get_core_versions(app: AppHandle) -> Result<Value, String> {
+    let sb = match resolve_binary(&app, "singbox/sing-box.exe") {
+        Ok(path) => detect_core_version(&path).await,
+        Err(_) => None,
+    };
+    let xr = match resolve_binary(&app, "xray/xray.exe") {
+        Ok(path) => detect_core_version(&path).await,
+        Err(_) => None,
+    };
+    Ok(json!({
+        "singbox": sb,
+        "xray": xr
+    }))
 }
 
 pub fn resolve_binary(app: &AppHandle, rel_path: &str) -> Result<PathBuf, String> {
@@ -155,15 +183,11 @@ pub async fn vpn_connect(
     if app.state::<crate::updater::UpdateState>().installing.load(Ordering::SeqCst) {
         return Ok(json!({ "success": false, "error": "Update installation is starting" }));
     }
-    let mut pid_lock = state.active_pid.lock().await;
-
     // Disconnect if already connected
-    if let Some(pid) = *pid_lock {
-        let _ = hidden_command("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .output();
-        *pid_lock = None;
-    }
+    kill_active_pids(&state).await;
+
+    let mut pid_lock = state.active_pid.lock().await;
+    let mut pids_lock = state.active_pids.lock().await;
 
     let session = state.session.fetch_add(1, Ordering::SeqCst) + 1;
     s.stats = VpnStats::default();
@@ -175,7 +199,7 @@ pub async fn vpn_connect(
     state.is_running.store(true, Ordering::SeqCst);
 
     // Route setup/validation errors through the same state cleanup as spawn errors.
-    let pid_res = async {
+    let spawn_res: Result<(u32, Vec<u32>, String), String> = async {
         {
             let mut block = state.ipv6_block.lock().await;
             // The legacy OpenConnect adapter configures only IPv4 on Windows.
@@ -186,28 +210,96 @@ pub async fn vpn_connect(
             }
         }
         if uses_singbox {
-            let bin_path = resolve_binary(&app, "singbox/sing-box.exe")?;
-            let config_path = std::env::temp_dir().join("secure-vpn-singbox.json");
-            build_singbox_config(&profile, &config_path).await?;
-            spawn_singbox(
-                app.clone(), bin_path, config_path, state.is_running.clone(),
-                state.vpn_state.clone(), state.session.clone(), session,
-            ).await
+            let engine = resolve_engine(&profile);
+            let sb_bin = resolve_binary(&app, "singbox/sing-box.exe")?;
+            let sb_ver = detect_core_version(&sb_bin).await.unwrap_or_else(|| "sing-box".into());
+            let sb_config_path = std::env::temp_dir().join("secure-vpn-singbox.json");
+
+            match engine {
+                ActiveEngine::Xray => {
+                    let xray_bin = resolve_binary(&app, "xray/xray.exe")?;
+                    let xray_ver = detect_core_version(&xray_bin).await.unwrap_or_else(|| "Xray".into());
+                    let xray_port = find_available_port_range(20810, 1)?;
+                    let xray_config_path = std::env::temp_dir().join("secure-vpn-xray.json");
+
+                    let (raw_addr, server_ip) = build_xray_config(&profile, &xray_config_path, xray_port).await?;
+                    let extra_dl = if let Some(dl_host) = extra_download_host(&profile) {
+                        let dl_ip = resolve_hostname_to_ip(&dl_host).await;
+                        Some((dl_host, dl_ip))
+                    } else {
+                        None
+                    };
+                    build_singbox_config_with_upstream(
+                        &profile,
+                        &sb_config_path,
+                        Some((raw_addr, server_ip, xray_port, extra_dl)),
+                    )
+                    .await?;
+
+                    let _ = app.emit("vpn:log", VpnLog {
+                        level: "info".into(),
+                        message: format!("Core: Xray-core {} (upstream :{}) + sing-box {} (WinTun)", xray_ver, xray_port, sb_ver),
+                        timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                    });
+
+                    let xray_pid = spawn_xray(
+                        app.clone(), xray_bin, xray_config_path, xray_port,
+                        state.is_running.clone(), state.vpn_state.clone(),
+                        state.session.clone(), session,
+                    ).await?;
+
+                    match spawn_singbox(
+                        app.clone(), sb_bin, sb_config_path, state.is_running.clone(),
+                        state.vpn_state.clone(), state.session.clone(), session,
+                    ).await {
+                        Ok(sb_pid) => Ok((sb_pid, vec![xray_pid, sb_pid], format!("Xray {} + sing-box TUN", xray_ver))),
+                        Err(err) => {
+                            let _ = hidden_command("taskkill")
+                                .args(["/F", "/T", "/PID", &xray_pid.to_string()])
+                                .output();
+                            Err(err)
+                        }
+                    }
+                }
+                ActiveEngine::Singbox => {
+                    if protocol == "hysteria2" && profile.get("vpnCore").and_then(Value::as_str) == Some("xray") {
+                        let _ = app.emit("vpn:log", VpnLog {
+                            level: "info".into(),
+                            message: "Hysteria2 uses sing-box core (Xray fallback)".into(),
+                            timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                        });
+                    }
+                    let _ = app.emit("vpn:log", VpnLog {
+                        level: "info".into(),
+                        message: format!("Core: sing-box {} (WinTun)", sb_ver),
+                        timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                    });
+                    build_singbox_config(&profile, &sb_config_path).await?;
+                    let sb_pid = spawn_singbox(
+                        app.clone(), sb_bin, sb_config_path, state.is_running.clone(),
+                        state.vpn_state.clone(), state.session.clone(), session,
+                    ).await?;
+                    Ok((sb_pid, vec![sb_pid], format!("sing-box {}", sb_ver)))
+                }
+            }
         } else {
             let bin_path = resolve_binary(&app, "openconnect/openconnect.exe")?;
-            spawn_openconnect(
+            let oc_pid = spawn_openconnect(
                 app.clone(), bin_path, profile.clone(), None, state.is_running.clone(),
                 state.vpn_state.clone(), state.session.clone(), session,
-            ).await
+            ).await?;
+            Ok((oc_pid, vec![oc_pid], "OpenConnect".into()))
         }
     }.await;
 
-    match pid_res {
-        Ok(pid) => {
+    match spawn_res {
+        Ok((pid, all_pids, core_label)) => {
             *pid_lock = Some(pid);
+            *pids_lock = all_pids;
             s.status = "connected".into();
             s.stats.private_ip = "172.19.0.1".into();
             s.stats.connected_time = 0;
+            s.stats.active_core = Some(core_label);
             let _ = app.emit("vpn:stateChanged", s.clone());
 
             if uses_singbox {
@@ -387,7 +479,6 @@ pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Resul
     clear_app_system_proxy();
 
     let mut s = state.vpn_state.lock().await;
-    let mut pid_lock = state.active_pid.lock().await;
 
     let server_ip = s.profile.as_ref().and_then(|p| {
         let addr = p.get("serverAddress").and_then(|v| v.as_str()).unwrap_or("");
@@ -396,12 +487,7 @@ pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Resul
 
     cleanup_openconnect_routes(server_ip.as_deref(), Some("SecureVPN"));
 
-    if let Some(pid) = *pid_lock {
-        let _ = hidden_command("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .output();
-        *pid_lock = None;
-    }
+    kill_active_pids(&state).await;
 
     #[cfg(windows)]
     {
@@ -610,37 +696,83 @@ async fn batch_real_delay(app: &AppHandle, pings: &PingTestState, profiles: Vec<
     let _guard = pings.gate.try_lock().map_err(|_| "Another ping test is running")?;
     let generation = pings.generation.load(Ordering::SeqCst);
     let mut results = HashMap::new();
-    let sb_profiles: Vec<_> = profiles.iter().filter(|p| ["vless","vmess","trojan","shadowsocks","hysteria2"].contains(&p["protocol"].as_str().unwrap_or(""))).cloned().collect();
-    let mut child = None;
-    let mut private_config = None;
+    let v2_profiles: Vec<_> = profiles.iter().filter(|p| ["vless","vmess","trojan","shadowsocks","hysteria2"].contains(&p["protocol"].as_str().unwrap_or(""))).cloned().collect();
+    let mut sb_profiles = Vec::new();
+    let mut xray_profiles = Vec::new();
+    for p in v2_profiles {
+        match resolve_engine(&p) {
+            ActiveEngine::Xray => xray_profiles.push(p),
+            ActiveEngine::Singbox => sb_profiles.push(p),
+        }
+    }
+
+    let mut sb_child = None;
+    let mut sb_config = None;
+    let mut xray_child = None;
+    let mut xray_config = None;
     let mut port_map = Vec::new();
+    let mut next_port_hint: u16 = 11000;
+
     if !sb_profiles.is_empty() {
         let bin_path = resolve_binary(app, "singbox/sing-box.exe")?;
         let config = TestConfig(std::env::temp_dir().join(format!("sb-batch-{}.json",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos())));
-        let base = find_available_port_range(11000, sb_profiles.len() as u16)?;
-        port_map = build_singbox_batch_test_config(&sb_profiles, &config.0, base).await?;
-        let first_port = port_map.first().map(|(_,port)| *port).ok_or("No valid test profiles")?;
+        let base = find_available_port_range(next_port_hint, sb_profiles.len() as u16)?;
+        next_port_hint = base.saturating_add(sb_profiles.len() as u16 + 10);
+        let sb_ports = build_singbox_batch_test_config(&sb_profiles, &config.0, base).await?;
+        let first_port = sb_ports.first().map(|(_,port)| *port).ok_or("No valid sing-box test profiles")?;
         let mut cmd = tokio::process::Command::new(bin_path);
         cmd.args(["run","-c"]).arg(&config.0).kill_on_drop(true)
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
-        let mut runner = cmd.spawn().map_err(|e| format!("Failed to start test runner: {e}"))?;
+        let mut runner = cmd.spawn().map_err(|e| format!("Failed to start sing-box test runner: {e}"))?;
         let ready = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 if pings.generation.load(Ordering::SeqCst) != generation { return Err("Ping test cancelled".to_owned()); }
-                if runner.try_wait().map_err(|e| e.to_string())?.is_some() { return Err("Test runner exited before listening".to_owned()); }
+                if runner.try_wait().map_err(|e| e.to_string())?.is_some() { return Err("sing-box test runner exited before listening".to_owned()); }
                 if tokio::net::TcpStream::connect(("127.0.0.1",first_port)).await.is_ok() { return Ok(()); }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         }).await;
         if !matches!(ready, Ok(Ok(()))) {
             let _ = runner.kill().await;
-            return Err("Test runner unavailable or cancelled".into());
+            return Err("sing-box test runner unavailable or cancelled".into());
         }
-        child = Some(runner);
-        private_config = Some(config);
+        port_map.extend(sb_ports);
+        sb_child = Some(runner);
+        sb_config = Some(config);
     }
+
+    if !xray_profiles.is_empty() {
+        let bin_path = resolve_binary(app, "xray/xray.exe")?;
+        let config = TestConfig(std::env::temp_dir().join(format!("xr-batch-{}.json",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos())));
+        let base = find_available_port_range(next_port_hint, xray_profiles.len() as u16)?;
+        let xr_ports = build_xray_batch_test_config(&xray_profiles, &config.0, base).await?;
+        let first_port = xr_ports.first().map(|(_,port)| *port).ok_or("No valid Xray test profiles")?;
+        let mut cmd = tokio::process::Command::new(bin_path);
+        cmd.args(["run","-c"]).arg(&config.0).kill_on_drop(true)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let mut runner = cmd.spawn().map_err(|e| format!("Failed to start Xray test runner: {e}"))?;
+        let ready = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if pings.generation.load(Ordering::SeqCst) != generation { return Err("Ping test cancelled".to_owned()); }
+                if runner.try_wait().map_err(|e| e.to_string())?.is_some() { return Err("Xray test runner exited before listening".to_owned()); }
+                if tokio::net::TcpStream::connect(("127.0.0.1",first_port)).await.is_ok() { return Ok(()); }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }).await;
+        if !matches!(ready, Ok(Ok(()))) {
+            let _ = runner.kill().await;
+            if let Some(mut sb) = sb_child { let _ = sb.kill().await; }
+            return Err("Xray test runner unavailable or cancelled".into());
+        }
+        port_map.extend(xr_ports);
+        xray_child = Some(runner);
+        xray_config = Some(config);
+    }
+
     let urls = crate::latency::targets(test_url.as_deref());
     let sem = Arc::new(tokio::sync::Semaphore::new(4));
     let mut tasks = tokio::task::JoinSet::new();
@@ -676,10 +808,12 @@ async fn batch_real_delay(app: &AppHandle, pings: &PingTestState, profiles: Vec<
             }
         }
     }
-    // Reap probes before shutting down the owned runner, even on cancellation.
+    // Reap probes before shutting down owned runners, even on cancellation.
     while tasks.join_next().await.is_some() {}
-    if let Some(mut runner) = child { let _ = runner.kill().await; }
-    drop(private_config);
+    if let Some(mut runner) = sb_child { let _ = runner.kill().await; }
+    if let Some(mut runner) = xray_child { let _ = runner.kill().await; }
+    drop(sb_config);
+    drop(xray_config);
     Ok(results)
 }
 
@@ -816,34 +950,133 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
 
 
 
-#[tauri::command]
-pub async fn fetch_original_ip() -> Result<String, String> {
-    let res = tokio::task::spawn_blocking(|| {
-        let endpoints = [
-            "https://api.ipify.org",
-            "https://ifconfig.me/ip",
-            "https://icanhazip.com/",
-            "http://ip-api.com/json/?fields=query"
-        ];
-        for ep in endpoints {
-            if let Ok(r) = ureq::get(ep).timeout(std::time::Duration::from_millis(3000)).call() {
-                if let Ok(mut text) = r.into_string() {
-                    if ep.contains("ip-api.com") {
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                            if let Some(ip) = val.get("query").and_then(|v| v.as_str()) {
-                                return Some(ip.to_string());
-                            }
+fn parse_original_ip_response(endpoint: &str, body: &str) -> Option<String> {
+    let candidate = if endpoint.contains("ip-api.com") {
+        let val = serde_json::from_str::<Value>(body).ok()?;
+        val.get("query")?.as_str()?.trim().to_string()
+    } else if endpoint.contains("cdn-cgi/trace") {
+        body.lines()
+            .find_map(|line| line.trim().strip_prefix("ip="))
+            .map(|s| s.trim().to_string())?
+    } else {
+        body.lines().next()?.trim().to_string()
+    };
+
+    let ip: std::net::IpAddr = candidate.parse().ok()?;
+    if ip.is_loopback() || ip.is_unspecified() {
+        return None;
+    }
+    Some(ip.to_string())
+}
+
+async fn probe_direct_public_ip() -> Option<String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(4))
+        .user_agent("SecureVPN/2.0")
+        .build()
+        .ok()?;
+
+    let endpoints = [
+        "http://ip-api.com/json/?fields=query",
+        "http://checkip.amazonaws.com",
+        "https://www.cloudflare.com/cdn-cgi/trace",
+        "https://api.ipify.org",
+        "https://ipv4.icanhazip.com",
+        "https://ipinfo.io/ip",
+    ];
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(endpoints.len());
+    let mut handles = Vec::with_capacity(endpoints.len());
+
+    for ep in endpoints {
+        let client = client.clone();
+        let tx = tx.clone();
+        handles.push(tokio::spawn(async move {
+            if let Ok(resp) = client.get(ep).send().await {
+                if resp.status().is_success() {
+                    if let Ok(text) = resp.text().await {
+                        if let Some(ip) = parse_original_ip_response(ep, &text) {
+                            let _ = tx.send(ip).await;
                         }
-                    } else {
-                        text = text.trim().to_string();
-                        if text.contains('.') || text.contains(':') { return Some(text); }
                     }
                 }
             }
+        }));
+    }
+    drop(tx);
+
+    let winner = rx.recv().await;
+    for handle in handles {
+        handle.abort();
+    }
+    winner
+}
+
+pub async fn prefetch_original_ip(
+    original_ip: Arc<Mutex<Option<String>>>,
+    is_running: Arc<AtomicBool>,
+) {
+    if is_running.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(ip) = probe_direct_public_ip().await {
+        if !is_running.load(Ordering::SeqCst) {
+            *original_ip.lock().await = Some(ip);
         }
-        None
-    }).await.map_err(|e| e.to_string())?;
-    res.ok_or_else(|| "Failed to fetch IP".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn fetch_original_ip(state: State<'_, AppState>) -> Result<String, String> {
+    if state.is_running.load(Ordering::SeqCst) {
+        if let Some(cached) = state.original_ip.lock().await.clone() {
+            return Ok(cached);
+        }
+        return Err("VPN is active; cannot probe original IP".to_string());
+    }
+
+    if let Some(ip) = probe_direct_public_ip().await {
+        if !state.is_running.load(Ordering::SeqCst) {
+            *state.original_ip.lock().await = Some(ip.clone());
+            return Ok(ip);
+        }
+    }
+
+    if let Some(cached) = state.original_ip.lock().await.clone() {
+        return Ok(cached);
+    }
+
+    Err("Failed to fetch IP".to_string())
+}
+
+#[cfg(test)]
+mod original_ip_tests {
+    use super::parse_original_ip_response;
+
+    #[test]
+    fn parses_json_trace_and_plain_ip_and_rejects_html_or_loopback() {
+        assert_eq!(
+            parse_original_ip_response("http://ip-api.com/json/?fields=query", r#"{"query":"5.123.45.67"}"#),
+            Some("5.123.45.67".to_string())
+        );
+        assert_eq!(
+            parse_original_ip_response("https://www.cloudflare.com/cdn-cgi/trace", "fl=12f\nip=2.144.88.19\nts=123\n"),
+            Some("2.144.88.19".to_string())
+        );
+        assert_eq!(
+            parse_original_ip_response("https://api.ipify.org", "  91.98.12.34 \n"),
+            Some("91.98.12.34".to_string())
+        );
+        assert_eq!(
+            parse_original_ip_response("https://api.ipify.org", "<html>Access denied. Contact support: 1.2.3.4</html>"),
+            None
+        );
+        assert_eq!(
+            parse_original_ip_response("https://api.ipify.org", "127.0.0.1"),
+            None
+        );
+    }
 }
 
 #[tauri::command]

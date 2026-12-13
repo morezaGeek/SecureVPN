@@ -1,7 +1,10 @@
-## آخرین انتشار Windows 2.0.47 و Android 1.1.18، 2026-12-13
+## آخرین انتشار Windows 2.0.47 و Android 1.1.19، 2026-12-13
 
 - **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `3c34973`، تگ `v2.0.47`. [ریلیز عمومی v2.0.47](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.47)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.47/SecureVPN-v2.0.47-Setup.exe)، `37,290,358` بایت. SHA256: `7c14959ee22e8bd18e6b567f5499f5187cab760e0f83b0a85ac989458e0af2a9`.
-- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `7329978`، تگ `v1.1.18` (`versionCode = 23`). [ریلیز v1.1.18](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.18) شامل ۴ فایل APK تفکیک‌شده (`arm64-v8a`، `armeabi-v7a`، `x86`، `x86_64`) و `SHA256SUMS.txt` (همگی در حالت draft بررسی digest و سپس منتشر شدند). باندل Play `SecureVPN-1.1.18-play.aab` (`105,576,947` بایت، SHA-256: `64b3f15619d329fa3a079fe7c9979b3e821be8b56bd10710ef16c76cc1fcb9fb`) در `SecureVPN-Play-1.1.18/` ساخته و اعتبارسنجی شده است.
+- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `7180d52`، تگ `v1.1.19` (`versionCode = 24`). [ریلیز v1.1.19](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.19) شامل ۴ فایل APK تفکیک‌شده (`arm64-v8a`، `armeabi-v7a`، `x86`، `x86_64`) و `SHA256SUMS.txt` (همگی در حالت draft بررسی digest، روی شبیه‌ساز Android TV 1080p تست عملی و سپس منتشر شدند). باندل Play `SecureVPN-1.1.19-play.aab` (`105,598,794` بایت، SHA-256: `6b4b2b73f951864e23f3ced12039958b386b562cfef0dd6a2d8500cb7448f0b3`) در `SecureVPN-Play-1.1.19/` ساخته و اعتبارسنجی شده است.
+
+## انتشار پیشین Android 1.1.18، 2026-12-13
+- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `7329978`، تگ `v1.1.18` (`versionCode = 23`). [ریلیز v1.1.18](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.18).
 
 ## انتشار پیشین Android 1.1.17، 2026-12-02
 - **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `f8342fd`، تگ `v1.1.17` (`versionCode = 22`). [ریلیز v1.1.17](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.17) + منتشرشده در Play Internal Testing (`22 / 1.1.17`).

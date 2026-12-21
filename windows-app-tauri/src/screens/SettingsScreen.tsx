@@ -235,8 +235,6 @@ export default function SettingsScreen() {
                     </select>
                 </div>
 
-                <CoreUpdatesPanel />
-
                 <div className="settings-row">
                     <div className="settings-label">
                         <span className="settings-label-text">TUN Stack Mode</span>

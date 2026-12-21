@@ -252,6 +252,7 @@ async function run(){
  assert.ok(coreCheckCalls >= 1, 'Core updates auto-check runs on startup');
  assert.equal(app.root.findAllByProps({ 'aria-label': 'Core update available' }).length, 1, 'Sidebar shows core update dot on Settings');
  await flush(() => button(app, 'Settings').props.onClick());
+ assert.equal(app.root.findAllByProps({ 'aria-label': 'Core Updates' }).length, 1, 'Core Updates panel must render exactly once');
  const settingsText = text(app.toJSON());
  assert.ok(settingsText.includes('Core Updates'));
  assert.ok(settingsText.includes('Update to 1.14.10-lx.59'));

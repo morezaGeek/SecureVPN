@@ -588,7 +588,7 @@ pub async fn cancel_ping_tests(pings: State<'_, PingTestState>) -> Result<(), St
     Ok(())
 }
 
-async fn stop_ping_tests(pings: &PingTestState) {
+pub(crate) async fn stop_ping_tests(pings: &PingTestState) {
     pings.generation.fetch_add(1, Ordering::SeqCst);
     // Return only after the runner has stopped and removed its private config.
     let _guard = pings.gate.lock().await;

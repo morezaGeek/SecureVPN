@@ -3,25 +3,16 @@ import { useVpn } from '../context/VpnContext'
 import { useTheme } from '../context/ThemeContext'
 import { Sun, Moon, Bell, Shield, Globe, Network, Check, Save, Cpu } from 'lucide-react'
 import UpdateButton from '../components/UpdateButton'
+import CoreUpdatesPanel from '../components/CoreUpdatesPanel'
 import TunnelDnsSettings from '../components/TunnelDnsSettings'
+import { useUpdates } from '../context/UpdateContext'
 import packageJson from '../../package.json'
 import type { VpnCorePreference } from '../types'
 
 export default function SettingsScreen() {
     const { settings, updateSettings, connectionState } = useVpn()
     const { theme, toggleTheme } = useTheme()
-    const [coreVersions, setCoreVersions] = useState<{ singbox: string | null; xray: string | null }>({
-        singbox: null,
-        xray: null
-    })
-
-    useEffect(() => {
-        let active = true
-        window.electronAPI?.getCoreVersions?.()
-            .then(v => { if (active && v) setCoreVersions(v) })
-            .catch(() => {})
-        return () => { active = false }
-    }, [])
+    const { coreVersions } = useUpdates()
 
     const [bypassDomainsInput, setBypassDomainsInput] = useState<string>('')
     const [bypassIpsInput, setBypassIpsInput] = useState<string>('')
@@ -208,6 +199,8 @@ export default function SettingsScreen() {
                     </select>
                 </div>
 
+                <CoreUpdatesPanel />
+
                 <div className="settings-row">
                     <div className="settings-label">
                         <span className="settings-label-text">TCP No Delay</span>
@@ -241,6 +234,8 @@ export default function SettingsScreen() {
                         <option value={8388608}>8 MB</option>
                     </select>
                 </div>
+
+                <CoreUpdatesPanel />
 
                 <div className="settings-row">
                     <div className="settings-label">

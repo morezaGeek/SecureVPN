@@ -6,13 +6,19 @@ import ProfilesScreen from './screens/ProfilesScreen'
 import SettingsScreen from './screens/SettingsScreen'
 import LogsScreen from './screens/LogsScreen'
 import { Home, User, Settings, FileText, Minus, Square, X, Shield } from 'lucide-react'
-import { UpdateProvider } from './context/UpdateContext'
+import { UpdateProvider, useUpdates } from './context/UpdateContext'
 import UpdateButton from './components/UpdateButton'
 import SidebarConnectButton from './components/SidebarConnectButton'
 import OpenConnectGroupDialog from './components/OpenConnectGroupDialog'
 import packageJson from '../package.json'
 
 type Screen = 'home' | 'profiles' | 'settings' | 'logs'
+
+function SettingsNavBadge() {
+    const { coreUpdatesAvailableCount } = useUpdates()
+    if (coreUpdatesAvailableCount <= 0) return null
+    return <span className="update-dot" aria-label="Core update available" title="Core update available" />
+}
 
 function App() {
     const [currentScreen, setCurrentScreen] = useState<Screen>(() => {
@@ -79,6 +85,7 @@ function App() {
                                 >
                                     <Settings size={20} />
                                     <span>Settings</span>
+                                    <SettingsNavBadge />
                                 </button>
                                 <button
                                     className={`nav-item ${currentScreen === 'logs' ? 'active' : ''}`}

@@ -2,6 +2,7 @@ mod system_proxy;
 mod latency;
 mod update_transfer;
 mod commands;
+mod core_updater;
 pub mod iran_ips;
 mod openconnect;
 mod ipv6;
@@ -51,6 +52,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(app_state)
         .manage(updater::UpdateState::default())
+        .manage(core_updater::CoreUpdateState::default())
         .manage(commands::PingTestState::default())
         .setup(|app| {
             // Ensure system proxy is cleared on startup
@@ -174,6 +176,8 @@ pub fn run() {
             fetch_original_ip,
             updater::app_check_update,
             updater::app_install_update,
+            core_updater::core_check_updates,
+            core_updater::core_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

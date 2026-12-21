@@ -230,6 +230,46 @@ async function run(){
  assert.equal(sidebarBtn().props['aria-pressed'], false);
  assert.ok(sidebarBtn().props.className.includes('disconnected'));
  await flush(() => app.unmount());
- console.log('PASS: ping workflows, persistence, bypass save deduplication/serialization/focus, sidebar update, and synced sidebar quick-connect')
+ // Independent Core Updates workflow: auto-check detects update, sidebar shows badge, manual check & install update version cleanly.
+ let coreCheckCalls = 0, coreInstallCalls: string[] = [];
+ let coreProgressCb: ((p: any) => void) | null = null;
+ let coreInstallPending: ((res: any) => void)[] = [];
+ (api as any).getCoreVersions = async () => ({ singbox: '1.14.9-lx.55', xray: '26.11.9' });
+ (api as any).checkCoreUpdates = async () => {
+  coreCheckCalls++;
+  return {
+   singbox: { core: 'singbox', currentVersion: '1.14.9-lx.55', latestVersion: '1.14.10-lx.59', updateAvailable: true, assetSize: 30481537, error: null },
+   xray: { core: 'xray', currentVersion: '26.11.9', latestVersion: '26.11.9', updateAvailable: false, assetSize: 16697596, error: null },
+   checkedAt: Date.now()
+  };
+ };
+ (api as any).onCoreUpdateProgress = async (cb: any) => { coreProgressCb = cb; return () => { coreProgressCb = null; }; };
+ (api as any).installCoreUpdate = (core: string) => {
+  coreInstallCalls.push(core);
+  return new Promise(resolve => coreInstallPending.push(resolve));
+ };
+ await flush(() => { app = create(<App />); });
+ assert.ok(coreCheckCalls >= 1, 'Core updates auto-check runs on startup');
+ assert.equal(app.root.findAllByProps({ 'aria-label': 'Core update available' }).length, 1, 'Sidebar shows core update dot on Settings');
+ await flush(() => button(app, 'Settings').props.onClick());
+ const settingsText = text(app.toJSON());
+ assert.ok(settingsText.includes('Core Updates'));
+ assert.ok(settingsText.includes('Update to 1.14.10-lx.59'));
+ assert.ok(settingsText.includes('Up to date'));
+ assert.ok(!settingsText.includes('Restore bundled'), 'No rollback UI should be shown');
+ await flush(() => button(app, 'Check Core Updates').props.onClick());
+ assert.ok(coreCheckCalls >= 2, 'Manual Check Core Updates button triggers check');
+ await act(() => { button(app, 'Update to 1.14.10-lx.59').props.onClick(); });
+ assert.deepEqual(coreInstallCalls, ['singbox']);
+ await flush(() => coreProgressCb?.({ core: 'singbox', downloaded: 15000000, total: 30000000, phase: 'downloading' }));
+ assert.ok(text(app.toJSON()).includes('Downloading 50%'));
+ (api as any).getCoreVersions = async () => ({ singbox: '1.14.10-lx.59', xray: '26.11.9' });
+ await flush(() => coreInstallPending.shift()!({ core: 'singbox', version: '1.14.10-lx.59', disconnectedVpn: false }));
+ const afterCoreUpdate = text(app.toJSON());
+ assert.ok(afterCoreUpdate.includes('sing-box updated to 1.14.10-lx.59.'));
+ assert.ok(afterCoreUpdate.includes('1.14.10-lx.59'));
+ assert.equal(app.root.findAllByProps({ 'aria-label': 'Core update available' }).length, 0, 'Core update badge clears once installed');
+ await flush(() => app.unmount());
+ console.log('PASS: ping workflows, persistence, bypass save deduplication/serialization/focus, sidebar update, synced sidebar quick-connect, and core updates')
 }
 run().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1)})

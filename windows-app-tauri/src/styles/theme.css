@@ -1823,6 +1823,113 @@ body {
 .update-settings-control .btn { display: inline-flex; align-items: center; gap: 8px; }
 .update-message { color: var(--text-secondary); font-size: 12px; }
 
+/* Independent core updater panel inside Settings */
+.core-updates-card {
+  margin: var(--spacing-sm) 0 var(--spacing-md);
+  padding: 14px 16px;
+  border-radius: var(--border-radius);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.core-updates-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.core-check-btn, .core-install-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.core-updates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.core-update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--border-radius-sm);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+}
+.core-update-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.core-update-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.core-version-pill {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color-strong);
+  color: var(--text-secondary);
+}
+.core-update-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.core-up-to-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-green);
+}
+.core-progress-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 150px;
+}
+.core-progress-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-primary);
+}
+.core-progress-track {
+  width: 150px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  overflow: hidden;
+}
+.core-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  transition: width 0.15s ease;
+}
+.core-update-hint { margin: 0; }
+.core-update-notice { margin: 0; font-size: 12px; font-weight: 500; color: var(--accent-green); }
+.core-update-error { margin: 0; }
+.spin-icon { animation: spin 0.9s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .spin-icon { animation: none; }
+}
+
 /* ===== OpenConnect Group Selection Modal (<dialog>) ===== */
 .sr-only {
   position: absolute;

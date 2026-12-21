@@ -1,6 +1,6 @@
 [package]
 name = "secure-vpn"
-version = "2.0.48"
+version = "2.0.49"
 description = "Secure VPN Desktop Application"
 authors = ["Secure VPN"]
 edition = "2021"
@@ -31,6 +31,7 @@ regex = "1"
 url = "2.5.8"
 semver = "1"
 sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_System_Rpc"] }

@@ -1,7 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { UpdateInfo, UpdateProgress } from '../types/electron'
+import type {
+    CoreId,
+    CoreUpdatePhase,
+    CoreUpdateProgress,
+    CoreUpdatesReport,
+    UpdateInfo,
+    UpdateProgress
+} from '../types/electron'
 
 type Phase = 'idle' | 'downloading' | 'installing'
+type CorePhaseState = 'idle' | CoreUpdatePhase
+
+interface CoreVersions {
+    singbox: string | null
+    xray: string | null
+}
+
 interface Updates {
     available: UpdateInfo | null
     checking: boolean
@@ -11,7 +25,22 @@ interface Updates {
     error: string
     check: (silent?: boolean) => Promise<void>
     install: () => Promise<void>
+
+    coreVersions: CoreVersions
+    coreReport: CoreUpdatesReport | null
+    coreChecking: boolean
+    coreChecked: boolean
+    coreInstalling: CoreId | null
+    corePhase: CorePhaseState
+    corePercent: number
+    coreError: string
+    coreNotice: string
+    coreUpdatesAvailableCount: number
+    refreshCoreVersions: () => Promise<void>
+    checkCoreUpdates: (silent?: boolean) => Promise<void>
+    installCoreUpdate: (core: CoreId) => Promise<void>
 }
+
 const Context = createContext<Updates | null>(null)
 
 export function UpdateProvider({ children }: { children: ReactNode }) {
@@ -24,6 +53,30 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     const checkingRef = useRef(false)
     const installingRef = useRef(false)
     const lastCheck = useRef(0)
+
+    const [coreVersions, setCoreVersions] = useState<CoreVersions>({ singbox: null, xray: null })
+    const [coreReport, setCoreReport] = useState<CoreUpdatesReport | null>(null)
+    const [coreChecking, setCoreChecking] = useState(false)
+    const [coreChecked, setCoreChecked] = useState(false)
+    const [coreInstalling, setCoreInstalling] = useState<CoreId | null>(null)
+    const [corePhase, setCorePhase] = useState<CorePhaseState>('idle')
+    const [corePercent, setCorePercent] = useState(0)
+    const [coreError, setCoreError] = useState('')
+    const [coreNotice, setCoreNotice] = useState('')
+    const coreCheckingRef = useRef(false)
+    const coreInstallingRef = useRef(false)
+    const lastCoreCheck = useRef(0)
+
+    const refreshCoreVersions = useCallback(async () => {
+        const api = window.electronAPI
+        if (!api?.getCoreVersions) return
+        try {
+            const versions = await api.getCoreVersions()
+            if (versions) setCoreVersions(versions)
+        } catch {
+            // Keep previously known versions
+        }
+    }, [])
 
     const check = useCallback(async (silent = false) => {
         const api = window.electronAPI
@@ -69,20 +122,140 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         }
     }, [])
 
+    const checkCoreUpdates = useCallback(async (silent = false) => {
+        const api = window.electronAPI
+        if (!api?.checkCoreUpdates || coreCheckingRef.current || coreInstallingRef.current) return
+        coreCheckingRef.current = true
+        lastCoreCheck.current = Date.now()
+        setCoreChecking(true)
+        if (!silent) {
+            setCoreError('')
+            setCoreNotice('')
+        }
+        try {
+            const report = await api.checkCoreUpdates()
+            setCoreReport(report)
+            setCoreVersions(prev => ({
+                singbox: report.singbox.currentVersion ?? prev.singbox,
+                xray: report.xray.currentVersion ?? prev.xray
+            }))
+            setCoreChecked(true)
+            setCoreError('')
+        } catch (err) {
+            if (!silent) setCoreError(String(err))
+        } finally {
+            coreCheckingRef.current = false
+            setCoreChecking(false)
+        }
+    }, [])
+
+    const installCoreUpdate = useCallback(async (core: CoreId) => {
+        const api = window.electronAPI
+        if (!api?.installCoreUpdate || coreInstallingRef.current || installingRef.current) return
+        coreInstallingRef.current = true
+        setCoreInstalling(core)
+        setCorePhase('downloading')
+        setCorePercent(0)
+        setCoreError('')
+        setCoreNotice('')
+        let unlisten: (() => void) | undefined
+        try {
+            unlisten = await api.onCoreUpdateProgress?.((progress: CoreUpdateProgress) => {
+                if (progress.core !== core) return
+                setCorePhase(progress.phase)
+                setCorePercent(progress.total > 0 ? Math.min(100, Math.floor(progress.downloaded * 100 / progress.total)) : 0)
+            })
+            const result = await api.installCoreUpdate(core)
+            setCoreVersions(prev => ({
+                ...prev,
+                [core]: result.version
+            }))
+            setCoreReport(prev => {
+                if (!prev) return prev
+                const prevItem = prev[core]
+                return {
+                    ...prev,
+                    [core]: {
+                        ...prevItem,
+                        currentVersion: result.version,
+                        latestVersion: result.version,
+                        updateAvailable: false,
+                        error: null
+                    }
+                }
+            })
+            setCoreChecked(true)
+            const label = core === 'singbox' ? 'sing-box' : 'Xray-core'
+            setCoreNotice(
+                result.disconnectedVpn
+                    ? `${label} updated to ${result.version}. Reconnect VPN to use the new core.`
+                    : `${label} updated to ${result.version}.`
+            )
+            void refreshCoreVersions()
+        } catch (err) {
+            setCoreError(String(err))
+        } finally {
+            unlisten?.()
+            setCoreInstalling(null)
+            setCorePhase('idle')
+            setCorePercent(0)
+            coreInstallingRef.current = false
+        }
+    }, [refreshCoreVersions])
+
     useEffect(() => {
+        void refreshCoreVersions()
         void check(true)
-        const timer = window.setInterval(() => { void check(true) }, 6 * 60 * 60 * 1000)
+        void checkCoreUpdates(true)
+        const timer = window.setInterval(() => {
+            void check(true)
+            void checkCoreUpdates(true)
+        }, 6 * 60 * 60 * 1000)
         const onFocus = () => {
-            if (Date.now() - lastCheck.current > 60 * 60 * 1000) void check(true)
+            const now = Date.now()
+            if (now - lastCheck.current > 60 * 60 * 1000) void check(true)
+            if (now - lastCoreCheck.current > 60 * 60 * 1000) void checkCoreUpdates(true)
         }
         window.addEventListener('focus', onFocus)
         return () => {
             window.clearInterval(timer)
             window.removeEventListener('focus', onFocus)
         }
-    }, [check])
+    }, [check, checkCoreUpdates, refreshCoreVersions])
 
-    return <Context.Provider value={{ available, checking, checked, phase, percent, error, check, install }}>{children}</Context.Provider>
+    const coreUpdatesAvailableCount =
+        (coreReport?.singbox.updateAvailable ? 1 : 0) +
+        (coreReport?.xray.updateAvailable ? 1 : 0)
+
+    return (
+        <Context.Provider
+            value={{
+                available,
+                checking,
+                checked,
+                phase,
+                percent,
+                error,
+                check,
+                install,
+                coreVersions,
+                coreReport,
+                coreChecking,
+                coreChecked,
+                coreInstalling,
+                corePhase,
+                corePercent,
+                coreError,
+                coreNotice,
+                coreUpdatesAvailableCount,
+                refreshCoreVersions,
+                checkCoreUpdates,
+                installCoreUpdate
+            }}
+        >
+            {children}
+        </Context.Provider>
+    )
 }
 
 export function useUpdates() {

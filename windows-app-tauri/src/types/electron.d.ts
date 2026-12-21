@@ -24,10 +24,40 @@ export interface VpnLog {
 export interface UpdateInfo { version: string }
 export interface UpdateProgress { downloaded: number; total: number; phase: 'downloading' | 'installing' }
 
+export type CoreId = 'singbox' | 'xray'
+export interface CoreStatusInfo {
+    core: CoreId
+    currentVersion: string | null
+    latestVersion: string | null
+    updateAvailable: boolean
+    assetSize: number | null
+    error?: string | null
+}
+export interface CoreUpdatesReport {
+    singbox: CoreStatusInfo
+    xray: CoreStatusInfo
+    checkedAt: number
+}
+export type CoreUpdatePhase = 'downloading' | 'verifying' | 'extracting' | 'installing'
+export interface CoreUpdateProgress {
+    core: CoreId
+    downloaded: number
+    total: number
+    phase: CoreUpdatePhase
+}
+export interface CoreInstallResult {
+    core: CoreId
+    version: string
+    disconnectedVpn: boolean
+}
+
 export interface ElectronAPI {
     checkUpdate: () => Promise<UpdateInfo | null>
     installUpdate: () => Promise<void>
     onUpdateProgress: (callback: (progress: UpdateProgress) => void) => Promise<() => void>
+    checkCoreUpdates?: () => Promise<CoreUpdatesReport>
+    installCoreUpdate?: (core: CoreId) => Promise<CoreInstallResult>
+    onCoreUpdateProgress?: (callback: (progress: CoreUpdateProgress) => void) => Promise<() => void>
     minimize: () => Promise<void>
     maximize: () => Promise<void>
     close: () => Promise<void>

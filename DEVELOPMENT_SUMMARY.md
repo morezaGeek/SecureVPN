@@ -1,4 +1,4 @@
-> وضعیت فعلی 2026-12-21: هر دو نسخهٔ **Windows `v2.0.49`** (مخزن `morezaGeek/SecureVPN`، کامیت `29c0497`، [ریلیز v2.0.49](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.49)، به‌روزرسان مستقل هسته‌های `sing-box` و `Xray-core` با بررسی خودکار در استارت و دکمهٔ دستی `Check Core Updates` در Settings) و **Android `1.1.20` (`versionCode 25`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `07da04b`، [ریلیز v1.1.20](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.20)، رفع ریشه‌ای اشتراک‌گذاری پروکسی LAN/Hotspot، معماری دوهسته‌ای `sing-box 1.14.9-lx.55` + `Xray-core 26.11.9` با هم‌ترازی 16KB و نمایش پررنگ مصرف حجم) ساخته، تست و منتشر شدند.
+> وضعیت فعلی 2026-12-21: هر دو نسخهٔ **Windows `v2.0.50`** (مخزن `morezaGeek/SecureVPN`، کامیت `5d211e5`، [ریلیز v2.0.50](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.50)، به‌روزرسان مستقل هسته‌های `sing-box` و `Xray-core` با بررسی خودکار در استارت و حذف کارت تکراری در Settings) و **Android `1.1.20` (`versionCode 25`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `07da04b`، [ریلیز v1.1.20](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.20)، رفع ریشه‌ای اشتراک‌گذاری پروکسی LAN/Hotspot، معماری دوهسته‌ای `sing-box 1.14.9-lx.55` + `Xray-core 26.11.9` با هم‌ترازی 16KB و نمایش پررنگ مصرف حجم) ساخته، تست و منتشر شدند.
 
 > وضعیت تاریخی 2026-12-13: نسخهٔ **Windows `v2.0.47`** (کامیت `3c34973`، [ریلیز v2.0.47](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.47)) با دکمه اتصال سریع سایدبار منتشر شد.
 
@@ -20,6 +20,10 @@
 > ۴. **درخواست کاربر برای نسخهٔ بعد Windows، 2026-10-04:** ابتدا سورس و ریلیز نسخهٔ جدید را روی GitHub منتشر کن؛ سپس از داخل نسخهٔ نصب‌شده (اکنون2.0.36) نشان Update و مسیر دانلود/نصب را تست کن. پیش از این آزمون نسخهٔ جدید را دستی نصب نکن. ترتیب و معیارهای تأیید در GITHUB_PUBLISH.md ثبت شده‌اند.
 
 > **دسترسی GitHub، به‌روزرسانی2026-10-03:** توکن معتبر جدید فقط در فایل محلی `scratch/github-token.private.txt` است؛ برای Antigravity، مسیر و روش انتشار در [GITHUB_PUBLISH.md](GITHUB_PUBLISH.md) ثبت شده‌اند. مقدار توکن وارد Git نشود؛ از توکن‌های قدیمی یا credential store استفاده نشود.
+
+## Windows v2.0.50 — رفع تکرار کارت `Core Updates` در Settings، 2026-12-21
+- حذف `<CoreUpdatesPanel />` تکراری زیر `Buffer Size` در [`SettingsScreen.tsx`](windows-app-tauri/src/screens/SettingsScreen.tsx) و افزودن assertion رگرسیون (`length === 1`) در [`ping-workflow.test.tsx`](windows-app-tauri/tests/ping-workflow.test.tsx).
+- `cargo test --lib` (`37 passed`)، `tsc --noEmit`، `npm run test:workflows` و `tauri build --bundles nsis` پاس شدند؛ کامیت `5d211e57268786b86b4ae5a9756de10b0f4308a2` با تگ `v2.0.50` پوش شد و نصاب `SecureVPN-v2.0.50-Setup.exe` (`47,740,225` بایت، SHA-256: `214d7421db13b2859479fd902cab301928abf93e160f7443df2105ab20758c0e`) در [ریلیز عمومی v2.0.50](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.50) منتشر شد.
 
 ## Windows v2.0.49 — به‌روزرسان مستقل هسته‌های `sing-box` و `Xray-core` با بررسی خودکار و دستی، 2026-12-21
 - **بک‌اند Rust ([`core_updater.rs`](windows-app-tauri/src-tauri/src/core_updater.rs)، [`lib.rs`](windows-app-tauri/src-tauri/src/lib.rs)، [`commands.rs`](windows-app-tauri/src-tauri/src/commands.rs)، [`Cargo.toml`](windows-app-tauri/src-tauri/Cargo.toml)):**

@@ -47,13 +47,13 @@ export default function CoreUpdatesPanel() {
         {
             id: 'singbox',
             name: 'sing-box',
-            fallbackVersion: '1.14.9-lx.55',
+            fallbackVersion: '1.14.10-lx.60',
             status: coreReport?.singbox ?? null
         },
         {
             id: 'xray',
             name: 'Xray-core',
-            fallbackVersion: '26.11.9',
+            fallbackVersion: '26.12.22',
             status: coreReport?.xray ?? null
         }
     ]

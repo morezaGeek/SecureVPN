@@ -2,14 +2,12 @@ import { useEffect, useRef } from 'react'
 import { Activity, Check, Loader2 } from 'lucide-react'
 import { PROTOCOL_INFO, VpnProfile, VpnSubscription, effectiveXhttpMode } from '../types'
 import { hasPingResult, pingTone } from '../utils/profilePresentation'
+import { detectCountryCode, stripFlagEmojis } from '../utils/flags'
 import { getFlag } from './Flags'
 import SubscriptionBadge from './SubscriptionBadge'
 
 function countryCode(profile: VpnProfile): string {
-    if (profile.countryCode) return profile.countryCode
-    const flag = profile.name.match(/^[\u{1F1E6}-\u{1F1FF}]{2}/u)
-    if (flag) return [...flag[0]].map(char => String.fromCodePoint(char.codePointAt(0)! - 127397)).join('')
-    return profile.name.match(/^([A-Z]{2})\s/)?.[1] ?? ''
+    return detectCountryCode(profile.name, profile.countryCode, profile.serverAddress)
 }
 
 function protocolLabel(profile: VpnProfile, forceXhttpStreamUp: boolean): string {
@@ -45,6 +43,7 @@ export default function ProfileListCard({ profile, subscriptions, forceXhttpStre
     useEffect(() => cancelHold, [])
 
     const cc = countryCode(profile)
+    const displayName = cc ? stripFlagEmojis(profile.name) : profile.name
     const endpoint = `${profile.serverAddress.includes(':') && !profile.serverAddress.startsWith('[')
         ? `[${profile.serverAddress}]` : profile.serverAddress}:${profile.port}`
     const pingLabel = testing ? 'Testing…' : hasPingResult(profile.ping) ? `${profile.ping} ms`
@@ -107,15 +106,25 @@ export default function ProfileListCard({ profile, subscriptions, forceXhttpStre
                     }
                 }}
             >
-                <span className="config-card-name-row">
-                    {selected ? <Check size={16} className="config-card-check" aria-hidden="true" />
-                        : cc && <span className="config-card-flag" aria-hidden="true">{getFlag(cc, 16)}</span>}
-                    <span className="config-card-name" dir="auto">{profile.name}</span>
-                    <SubscriptionBadge profile={profile} subscriptions={subscriptions} />
-                </span>
-                <span className="config-card-details">
-                    <span className="config-card-endpoint" dir="ltr" title={endpoint}>{endpoint}</span>
-                    <span className="config-card-protocol">{protocolLabel(profile, forceXhttpStreamUp)}</span>
+                <span className="config-card-main">
+                    <span className="config-card-flag-slot" aria-hidden="true">
+                        {getFlag(cc, 34, { className: 'config-card-flag-circle' })}
+                        {selected && (
+                            <span className="config-card-selected-badge">
+                                <Check size={10} strokeWidth={3} aria-hidden="true" />
+                            </span>
+                        )}
+                    </span>
+                    <span className="config-card-content">
+                        <span className="config-card-name-row">
+                            <span className="config-card-name" dir="auto">{displayName}</span>
+                            <SubscriptionBadge profile={profile} subscriptions={subscriptions} />
+                        </span>
+                        <span className="config-card-details">
+                            <span className="config-card-endpoint" dir="ltr" title={endpoint}>{endpoint}</span>
+                            <span className="config-card-protocol">{protocolLabel(profile, forceXhttpStreamUp)}</span>
+                        </span>
+                    </span>
                 </span>
             </button>
             <button

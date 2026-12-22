@@ -1,6 +1,8 @@
 import { useId } from 'react'
 import { Power } from 'lucide-react'
 import { useVpn } from '../context/VpnContext'
+import { detectCountryCode, stripFlagEmojis } from '../utils/flags'
+import { getFlag } from './Flags'
 
 export default function SidebarConnectButton() {
     const {
@@ -46,8 +48,12 @@ export default function SidebarConnectButton() {
                 ? 'error'
                 : 'disconnected'
 
+    const currentCc = currentProfile
+        ? detectCountryCode(currentProfile.name, currentProfile.countryCode, currentProfile.serverAddress)
+        : ''
+
     const profileSubtitle = currentProfile
-        ? currentProfile.name
+        ? (currentCc ? stripFlagEmojis(currentProfile.name) : currentProfile.name)
         : 'Select a profile'
 
     const actionTooltip = !currentProfile && connectionState === 'disconnected'
@@ -81,7 +87,12 @@ export default function SidebarConnectButton() {
                     className="sidebar-connect-profile"
                     title={currentProfile ? `${currentProfile.name} (${currentProfile.serverAddress})` : 'No profile selected'}
                 >
-                    {profileSubtitle}
+                    {currentCc && (
+                        <span className="sidebar-connect-flag" aria-hidden="true">
+                            {getFlag(currentCc, 16)}
+                        </span>
+                    )}
+                    <span className="sidebar-connect-profile-text">{profileSubtitle}</span>
                 </span>
             </button>
         </div>

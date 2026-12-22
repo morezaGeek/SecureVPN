@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState, KeyboardEvent } from 'react'
 import { ChevronDown, Check } from 'lucide-react'
 import { VpnProfile, VpnSubscription } from '../types'
 import { profileSubscriptionLabel } from '../utils/profilePresentation'
+import { detectCountryCode, stripFlagEmojis } from '../utils/flags'
+import { getFlag } from './Flags'
 import SubscriptionBadge from './SubscriptionBadge'
 
 export default function ProfilePicker({ profiles, subscriptions, currentProfile, onSelect }: {
@@ -88,7 +90,14 @@ export default function ProfilePicker({ profiles, subscriptions, currentProfile,
                         show(event.key === 'ArrowUp' && !selected ? profiles.length - 1 : undefined)
                     }
                 }}>
-                <span className="profile-picker-name">{selected?.name || 'Select Profile...'}</span>
+                {selected && (
+                    <span className="profile-picker-flag" aria-hidden="true">
+                        {getFlag(detectCountryCode(selected.name, selected.countryCode, selected.serverAddress), 24)}
+                    </span>
+                )}
+                <span className="profile-picker-name">
+                    {selected ? (detectCountryCode(selected.name, selected.countryCode, selected.serverAddress) ? stripFlagEmojis(selected.name) : selected.name) : 'Select Profile...'}
+                </span>
                 {selected && <SubscriptionBadge profile={selected} subscriptions={subscriptions} />}
                 <ChevronDown size={18} aria-hidden="true" />
             </button>
@@ -96,15 +105,21 @@ export default function ProfilePicker({ profiles, subscriptions, currentProfile,
                 <div ref={listRef} id={id} className="profile-picker-list" role="listbox" tabIndex={-1}
                     aria-label="VPN Profiles" aria-activedescendant={profiles[activeIndex] ? `${id}-${activeIndex}` : undefined}
                     onKeyDown={onListKeyDown}>
-                    {profiles.map((profile, index) => (
-                        <div key={profile.id} id={`${id}-${index}`} role="option" aria-selected={profile.id === selected?.id}
-                            className={`profile-picker-option ${index === activeIndex ? 'active' : ''}`}
-                            onMouseEnter={() => setActive(index)} onClick={() => choose(profile)}>
-                            <span className="profile-picker-name">{profile.name}</span>
-                            <SubscriptionBadge profile={profile} subscriptions={subscriptions} />
-                            <span className="profile-picker-check">{profile.id === selected?.id && <Check size={16} aria-hidden="true" />}</span>
-                        </div>
-                    ))}
+                    {profiles.map((profile, index) => {
+                        const cc = detectCountryCode(profile.name, profile.countryCode, profile.serverAddress)
+                        return (
+                            <div key={profile.id} id={`${id}-${index}`} role="option" aria-selected={profile.id === selected?.id}
+                                className={`profile-picker-option ${index === activeIndex ? 'active' : ''}`}
+                                onMouseEnter={() => setActive(index)} onClick={() => choose(profile)}>
+                                <span className="profile-picker-flag" aria-hidden="true">
+                                    {getFlag(cc, 24)}
+                                </span>
+                                <span className="profile-picker-name">{cc ? stripFlagEmojis(profile.name) : profile.name}</span>
+                                <SubscriptionBadge profile={profile} subscriptions={subscriptions} />
+                                <span className="profile-picker-check">{profile.id === selected?.id && <Check size={16} aria-hidden="true" />}</span>
+                            </div>
+                        )
+                    })}
                 </div>
             )}
         </div>

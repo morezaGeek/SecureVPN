@@ -1,13 +1,26 @@
 import { useVpn } from '../context/VpnContext'
-import { Power, ArrowUp, ArrowDown, Clock, Globe, Shield, MapPin, Zap, Cpu, Activity, HardDrive } from 'lucide-react'
+import { Power, ArrowUp, ArrowDown, Clock, Globe, Shield, MapPin, Zap, Cpu, Activity, HardDrive, ChevronRight } from 'lucide-react'
 import { formatBytes, formatBits, formatDuration } from '../types'
 import { getFlag } from '../components/Flags'
-import { useEffect, useState, useRef, useCallback } from 'react'
+import { detectCountryCode, getCountryName, stripFlagEmojis } from '../utils/flags'
+import { useEffect, useState, useRef, useCallback, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { orderProfilesBySubscription } from '../utils/profilePresentation'
 import ProfilePicker from '../components/ProfilePicker'
 import SubscriptionBadge from '../components/SubscriptionBadge'
 
 type LatencyTestMode = 'manual' | '1s' | '5s' | '30s' | '60s'
+
+const SLIDER_MAX_TRAVEL = 82
+
+const CONNECTED_SPARKLES: Array<{ top: string; left: string; size: number; tail: number; duration: string; delay: string }> = [
+    { top: '20%', left: '52%', size: 3.5, tail: 20, duration: '2.4s', delay: '-0.2s' },
+    { top: '34%', left: '64%', size: 2.5, tail: 14, duration: '3.1s', delay: '-1.5s' },
+    { top: '48%', left: '44%', size: 4,   tail: 24, duration: '2.1s', delay: '-0.8s' },
+    { top: '56%', left: '60%', size: 3,   tail: 18, duration: '2.8s', delay: '-2.0s' },
+    { top: '70%', left: '48%', size: 3,   tail: 19, duration: '2.5s', delay: '-1.1s' },
+    { top: '26%', left: '34%', size: 2.5, tail: 15, duration: '3.3s', delay: '-2.6s' },
+    { top: '63%', left: '30%', size: 2.5, tail: 16, duration: '2.9s', delay: '-0.5s' },
+]
 
 export default function HomeScreen() {
     const { connectionState, currentProfile, stats, originalIp, profiles, subscriptions, selectProfile, connect, disconnect, isFetchingOpenConnectGroups } = useVpn()
@@ -16,6 +29,9 @@ export default function HomeScreen() {
     const [isTestingLatency, setIsTestingLatency] = useState(false)
     const [latencyTestMode, setLatencyTestMode] = useState<LatencyTestMode>('manual')
     const latencyIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+    const [dragOffset, setDragOffset] = useState<number | null>(null)
+    const dragStateRef = useRef<{ pointerId: number; startX: number; baseOffset: number; moved: boolean } | null>(null)
+    const suppressClickRef = useRef(false)
 
     // Check if current profile is V2ray protocol
     const isV2rayProtocol = currentProfile?.protocol &&
@@ -104,7 +120,14 @@ export default function HomeScreen() {
         }
     }, [latencyTestMode, connectionState, isV2rayProtocol, testLatency])
 
+    const isSwitchDisabled = (!currentProfile && connectionState === 'disconnected') || connectionState === 'disconnecting'
+    const isActiveOrConnecting = connectionState === 'connected' || connectionState === 'connecting'
+
     const handleToggleConnection = async () => {
+        if (suppressClickRef.current) {
+            suppressClickRef.current = false
+            return
+        }
         if (connectionState === 'disconnecting') return
         if (connectionState === 'connected' || connectionState === 'connecting') {
             await disconnect()
@@ -113,15 +136,65 @@ export default function HomeScreen() {
         }
     }
 
+    const handleSliderPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+        if (isSwitchDisabled || !event.isPrimary || event.button !== 0) return
+        const baseOffset = connectionState === 'connected'
+            ? SLIDER_MAX_TRAVEL
+            : connectionState === 'connecting'
+                ? Math.round(SLIDER_MAX_TRAVEL * 0.65)
+                : 0
+        dragStateRef.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            baseOffset,
+            moved: false,
+        }
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+    }
+
+    const handleSliderPointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+        const drag = dragStateRef.current
+        if (!drag || drag.pointerId !== event.pointerId) return
+        const deltaX = event.clientX - drag.startX
+        if (!drag.moved && Math.abs(deltaX) > 6) {
+            drag.moved = true
+        }
+        if (drag.moved) {
+            const clamped = Math.max(0, Math.min(SLIDER_MAX_TRAVEL, drag.baseOffset + deltaX))
+            setDragOffset(clamped)
+        }
+    }
+
+    const finishSliderDrag = (event: ReactPointerEvent<HTMLButtonElement>, commit: boolean) => {
+        const drag = dragStateRef.current
+        if (!drag || drag.pointerId !== event.pointerId) return
+        dragStateRef.current = null
+        event.currentTarget.releasePointerCapture?.(event.pointerId)
+        if (!drag.moved) {
+            setDragOffset(null)
+            return
+        }
+        suppressClickRef.current = true
+        const finalOffset = Math.max(0, Math.min(SLIDER_MAX_TRAVEL, drag.baseOffset + (event.clientX - drag.startX)))
+        setDragOffset(null)
+        if (!commit) return
+        if (!isActiveOrConnecting && finalOffset >= SLIDER_MAX_TRAVEL * 0.42) {
+            void connect()
+        } else if (isActiveOrConnecting && finalOffset <= SLIDER_MAX_TRAVEL * 0.58) {
+            void disconnect()
+        }
+    }
+
     const getButtonClass = () => {
+        const dragCls = dragOffset !== null ? ' dragging' : ''
         switch (connectionState) {
             case 'connecting':
             case 'disconnecting':
-                return 'connection-button connecting'
+                return `connection-button connect-slider connecting${dragCls}`
             case 'connected':
-                return 'connection-button connected'
+                return `connection-button connect-slider connected${dragCls}`
             default:
-                return 'connection-button'
+                return `connection-button connect-slider${dragCls}`
         }
     }
 
@@ -156,6 +229,17 @@ export default function HomeScreen() {
     const detailEndpoint = connectionState === 'connected'
         ? (stats.publicIp || stats.privateIp)
         : currentProfile?.serverAddress
+    const currentProfileCc = currentProfile
+        ? detectCountryCode(currentProfile.name, currentProfile.countryCode, currentProfile.serverAddress)
+        : ''
+    const currentProfileDisplayName = currentProfile
+        ? (currentProfileCc ? stripFlagEmojis(currentProfile.name) : currentProfile.name)
+        : ''
+    const resolvedLocationCode = stats.countryCode || currentProfileCc
+    const resolvedLocationName = stats.countryName || (resolvedLocationCode ? getCountryName(resolvedLocationCode) : 'Location')
+    const sliderStyle = dragOffset !== null
+        ? ({ '--slider-x': `${dragOffset}px` } as CSSProperties)
+        : undefined
 
     return (
         <div className="home-screen">
@@ -167,18 +251,52 @@ export default function HomeScreen() {
                 </div>
             )}
 
-            {/* Connection Button Area */}
+            {/* Connection Slider Toggle Area */}
             <div className="connection-button-container">
                 <button
                     type="button"
                     className={getButtonClass()}
+                    style={sliderStyle}
                     onClick={handleToggleConnection}
-                    disabled={(!currentProfile && connectionState === 'disconnected') || connectionState === 'disconnecting'}
-                    aria-pressed={connectionState === 'connected' || connectionState === 'connecting'}
+                    onPointerDown={handleSliderPointerDown}
+                    onPointerMove={handleSliderPointerMove}
+                    onPointerUp={e => finishSliderDrag(e, true)}
+                    onPointerCancel={e => finishSliderDrag(e, false)}
+                    disabled={isSwitchDisabled}
+                    aria-pressed={isActiveOrConnecting}
                     aria-label={connectionState === 'connected' ? 'Disconnect VPN' : connectionState === 'connecting' ? 'Cancel VPN connection' : 'Connect VPN'}
-                    title={!currentProfile ? 'Select a profile first' : undefined}
+                    title={!currentProfile ? 'Select a profile first' : (connectionState === 'connected' ? 'Slide left or click to disconnect' : 'Slide right or click to connect')}
                 >
-                    <Power strokeWidth={1.5} aria-hidden="true" />
+                    <span className="connect-slider-track" aria-hidden="true">
+                        <span className="connect-slider-glow" />
+                        {connectionState !== 'connected' && (
+                            <span className="connect-slider-chevrons">
+                                <ChevronRight size={16} strokeWidth={2.2} />
+                                <ChevronRight size={16} strokeWidth={2.2} />
+                            </span>
+                        )}
+                        {connectionState === 'connected' && (
+                            <span className="connect-sparkles">
+                                {CONNECTED_SPARKLES.map((spark, index) => (
+                                    <span
+                                        key={index}
+                                        className="connect-sparkle"
+                                        style={{
+                                            top: spark.top,
+                                            left: spark.left,
+                                            '--spark-size': `${spark.size}px`,
+                                            '--spark-tail': `${spark.tail}px`,
+                                            '--spark-duration': spark.duration,
+                                            '--spark-delay': spark.delay,
+                                        } as CSSProperties}
+                                    />
+                                ))}
+                            </span>
+                        )}
+                        <span className="connect-slider-thumb">
+                            <Power className="connect-slider-power" strokeWidth={2} aria-hidden="true" />
+                        </span>
+                    </span>
                 </button>
 
                 <div className="connection-status">
@@ -190,7 +308,12 @@ export default function HomeScreen() {
                     </div>
                     {currentProfile && (
                         <p className="connection-status-detail">
-                            {currentProfile.name}
+                            {currentProfileCc && (
+                                <span className="connection-detail-flag" aria-hidden="true">
+                                    {getFlag(currentProfileCc, 20)}
+                                </span>
+                            )}
+                            <span>{currentProfileDisplayName}</span>
                             {currentProfile.protocol === 'openconnect' && (currentProfile.openConnectGroupLabel || currentProfile.openConnectGroup)
                                 ? ` • ${currentProfile.openConnectGroupLabel || currentProfile.openConnectGroup}`
                                 : ''}
@@ -279,8 +402,8 @@ export default function HomeScreen() {
                     </div>
                     <div className="stat-card stat-card-compact">
                         <MapPin size={12} className="stat-icon stat-icon-compact" />
-                        <div style={{ marginTop: 4 }}>{getFlag(stats.countryCode || '', 28)}</div>
-                        <div className="stat-label-compact">{stats.countryName || 'Location'}</div>
+                        <div className="location-flag-wrapper">{getFlag(resolvedLocationCode, 34)}</div>
+                        <div className="stat-label-compact">{resolvedLocationName}</div>
                     </div>
                     <div 
                         className="stat-card stat-card-compact clickable" 

@@ -107,17 +107,20 @@
 .config-card {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
+    align-items: center;
     padding-inline-end: 8px;
     background: var(--config-bg);
     color: var(--config-text);
     border: 1px solid var(--config-line);
-    border-radius: 0;
+    border-radius: 10px;
     font: 12px/1.4 var(--font-mono);
 }
 
 .config-card:hover { border-color: var(--config-muted); }
-.config-card.selected { border-color: var(--config-focus); }
+.config-card.selected {
+    border-color: var(--config-focus);
+    background: linear-gradient(90deg, rgba(59, 130, 246, 0.08) 0%, var(--config-bg) 38%);
+}
 .config-card.action-target {
     border-color: var(--config-text);
     box-shadow: inset 0 0 0 1px var(--config-text);
@@ -135,14 +138,52 @@
 
 .config-card-select {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
+    align-items: center;
     min-width: 0;
-    min-height: 52px;
-    padding: 7px 10px;
+    min-height: 58px;
+    padding: 8px 12px;
     text-align: start;
     touch-action: pan-y;
     user-select: none;
+}
+
+.config-card-main {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
+}
+
+.config-card-flag-slot {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.config-card-selected-badge {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--config-focus);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 0 0 2px var(--config-bg);
+}
+
+.config-card-content {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1;
 }
 
 .config-card-name-row, .config-card-details {
@@ -164,7 +205,7 @@
 .config-card-protocol { max-width: 45%; color: var(--config-muted); font-size: 11px; }
 .config-card-flag, .config-card-check { display: flex; flex-shrink: 0; }
 .config-card-check { color: var(--config-focus); }
-.config-card .subscription-badge { max-width: min(30%, 180px); border-radius: 0; padding: 0 5px; }
+.config-card .subscription-badge { max-width: min(30%, 180px); border-radius: 4px; padding: 0 6px; }
 
 .config-card-ping {
     display: flex;
@@ -174,7 +215,6 @@
     min-height: 32px;
     min-width: 70px;
     padding: 3px 6px;
-    margin-top: 5px;
     font-weight: 700;
     white-space: nowrap;
 }

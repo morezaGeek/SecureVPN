@@ -523,14 +523,29 @@ body {
 }
 
 .sidebar-connect-profile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
   width: 100%;
   font-size: 11px;
   font-weight: 500;
   color: var(--text-muted);
+  line-height: 1.3;
+}
+
+.sidebar-connect-flag {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.sidebar-connect-profile-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 1.3;
+  min-width: 0;
 }
 
 [data-theme="light"] .sidebar-connect-card {
@@ -782,6 +797,7 @@ body {
 .profile-picker { position: relative; }
 .profile-picker-trigger { display: flex; align-items: center; gap: 10px; cursor: pointer; text-align: left; }
 .profile-picker-trigger svg { flex-shrink: 0; }
+.profile-picker-flag { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .profile-picker-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-picker-list {
   position: absolute;
@@ -801,6 +817,72 @@ body {
 .profile-picker-option { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; color: var(--text-primary); }
 .profile-picker-option.active { background: var(--bg-active); }
 .profile-picker-check { width: 16px; flex-shrink: 0; color: var(--accent-primary); }
+
+/* ===== Crisp Circular Country Flags ===== */
+.country-flag-circle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  position: relative;
+  background: rgba(148, 163, 184, 0.12);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18),
+    0 2px 6px rgba(0, 0, 0, 0.32);
+}
+
+.country-flag-circle svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.country-flag-circle.country-flag-fallback {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+}
+
+.country-flag-circle.country-flag-fallback svg {
+  width: 68%;
+  height: 68%;
+}
+
+.country-flag-rect {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.country-flag-rect svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+[data-theme="light"] .country-flag-circle {
+  box-shadow:
+    inset 0 0 0 1px rgba(15, 23, 42, 0.14),
+    0 1px 4px rgba(15, 23, 42, 0.16);
+}
+
+.location-flag-wrapper {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.connection-detail-flag {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-right: 6px;
+}
 
 .compact-select {
   padding: 8px 32px 8px 12px;
@@ -835,111 +917,293 @@ body {
   padding: 8px;
 }
 
-/* ===== Connection Button (Modern Sharp Material Tactical) ===== */
+/* ===== Connection Button (Sliding Pill Toggle with Connected Comet Sparkles) ===== */
 .connection-button-container {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 10px 0 8px;
+  padding: 12px 0 10px;
   user-select: none;
 }
 
-.connection-button {
-  width: 100px;
-  height: 100px;
-  border-radius: 50%;
-  border: 2px solid var(--border-color-strong);
-  background: var(--bg-card);
-  display: flex;
+.connection-button.connect-slider {
+  --slider-x: 0px;
+  width: 164px;
+  height: 82px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   position: relative;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  touch-action: none;
   outline: none;
+  transition:
+    box-shadow 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Precision Outer Ring */
-.connection-button::after {
-  content: '';
-  position: absolute;
-  inset: -8px;
-  border-radius: 50%;
-  border: 1px solid var(--border-color);
-  pointer-events: none;
-  transition: all 0.25s ease;
+.connection-button.connect-slider:focus-visible {
+  outline: 3px solid #60a5fa;
+  outline-offset: 5px;
 }
 
-.connection-button svg {
-  width: 42px;
-  height: 42px;
-  color: var(--text-muted);
-  transition: all 0.25s ease;
-}
-
-/* Disconnected State Hover */
-.connection-button:hover:not(:disabled) {
-  border-color: var(--accent-blue);
-  background: var(--bg-tertiary);
-  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.2);
+.connection-button.connect-slider:hover:not(:disabled) {
   transform: translateY(-1px);
 }
 
-.connection-button:hover:not(:disabled)::after {
-  border-color: rgba(59, 130, 246, 0.4);
-  inset: -10px;
-}
-
-.connection-button:hover:not(:disabled) svg {
-  color: #93c5fd;
-}
-
-.connection-button:disabled {
+.connection-button.connect-slider:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-/* Connecting State - Crisp Material Circular Progress Ring */
-.connection-button.connecting {
-  border-color: rgba(245, 158, 11, 0.35);
-  background: rgba(245, 158, 11, 0.04);
+.connect-slider-track {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  background: linear-gradient(145deg, #1b202d 0%, #252d3e 100%);
+  border: 1.5px solid rgba(148, 163, 184, 0.24);
+  box-shadow:
+    inset 0 2px 9px rgba(0, 0, 0, 0.48),
+    0 6px 18px rgba(0, 0, 0, 0.35);
+  transition:
+    background 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.35s ease,
+    box-shadow 0.4s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.connection-button.connecting::after {
-  inset: -8px;
-  border: 2px solid transparent;
-  border-top-color: var(--accent-yellow);
-  border-right-color: var(--accent-yellow);
-  animation: material-spin 0.85s linear infinite;
+.connection-button.connect-slider:hover:not(:disabled) .connect-slider-track {
+  border-color: rgba(96, 165, 250, 0.45);
 }
 
-.connection-button.connecting svg {
-  color: var(--accent-yellow);
-  animation: pulse-icon 1.2s ease-in-out infinite;
+.connect-slider-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 76% 50%, rgba(255, 255, 255, 0.32) 0%, rgba(129, 140, 248, 0.14) 38%, transparent 72%),
+    linear-gradient(108deg, #4785ff 0%, #5c72fb 50%, #7469f6 100%);
+  transition: opacity 0.38s ease;
 }
 
-/* Connected State - Sharp Luminous Emerald */
-.connection-button.connected {
-  border-color: var(--accent-green);
-  background: rgba(16, 185, 129, 0.08);
-  box-shadow: 0 4px 20px rgba(16, 185, 129, 0.2), inset 0 0 16px rgba(16, 185, 129, 0.08);
+.connect-slider-chevrons {
+  position: absolute;
+  right: 22px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  color: rgba(148, 163, 184, 0.42);
+  pointer-events: none;
+  transition: color 0.25s ease, opacity 0.25s ease;
 }
 
-.connection-button.connected::after {
-  border-color: rgba(16, 185, 129, 0.35);
-  inset: -8px;
+.connect-slider-chevrons svg:last-child {
+  margin-left: -7px;
+  opacity: 0.6;
 }
 
-.connection-button.connected:hover {
-  border-color: #34d399;
-  box-shadow: 0 6px 24px rgba(16, 185, 129, 0.35);
+.connection-button.connect-slider:hover:not(:disabled) .connect-slider-chevrons {
+  color: rgba(147, 197, 253, 0.78);
 }
 
-.connection-button.connected svg {
-  color: var(--accent-green);
-  filter: drop-shadow(0 0 6px rgba(16, 185, 129, 0.6));
+/* Sliding Circular Knob */
+.connect-slider-thumb {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 32% 28%, #f8fafc 0%, #cbd5e1 85%, #94a3b8 100%);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.45),
+    inset 0 1px 2px rgba(255, 255, 255, 0.85);
+  transform: translate3d(var(--slider-x), 0, 0);
+  transition:
+    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.35s ease,
+    box-shadow 0.35s ease;
+  will-change: transform;
+  z-index: 2;
+}
+
+.connection-button.connect-slider.dragging .connect-slider-thumb {
+  transition: none;
+}
+
+.connect-slider-power {
+  width: 26px;
+  height: 26px;
+  color: #334155;
+  transition: opacity 0.25s ease, color 0.25s ease, transform 0.25s ease;
+}
+
+/* Connecting / Disconnecting State */
+.connection-button.connect-slider.connecting {
+  --slider-x: 48px;
+  box-shadow: 0 0 24px rgba(245, 158, 11, 0.28);
+}
+
+.connection-button.connect-slider.connecting .connect-slider-track {
+  background: linear-gradient(110deg, #273454 0%, #3b4f82 58%, #52599c 100%);
+  border-color: rgba(245, 158, 11, 0.52);
+}
+
+.connection-button.connect-slider.connecting .connect-slider-chevrons {
+  opacity: 0;
+}
+
+.connection-button.connect-slider.connecting .connect-slider-thumb {
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #fef3c7 90%);
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.55), 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.connection-button.connect-slider.connecting .connect-slider-thumb::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2.5px solid transparent;
+  border-top-color: #fbbf24;
+  border-right-color: #60a5fa;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .connection-button.connect-slider.connecting .connect-slider-thumb::after {
+    animation: material-spin 0.85s linear infinite;
+  }
+}
+
+.connection-button.connect-slider.connecting .connect-slider-power {
+  color: #d97706;
+}
+
+/* Connected State — Electric Periwinkle/Blue Track + Pure-White Luminous Orb + Comet Sparkles */
+.connection-button.connect-slider.connected {
+  --slider-x: 82px;
+  box-shadow:
+    0 0 32px rgba(96, 108, 248, 0.52),
+    0 8px 22px rgba(59, 130, 246, 0.3);
+}
+
+.connection-button.connect-slider.connected:hover:not(:disabled) {
+  box-shadow:
+    0 0 38px rgba(108, 118, 255, 0.64),
+    0 10px 26px rgba(59, 130, 246, 0.38);
+}
+
+.connection-button.connect-slider.connected .connect-slider-track {
+  background: linear-gradient(108deg, #4785ff 0%, #5e72fb 50%, #7568f6 100%);
+  border-color: rgba(165, 180, 252, 0.55);
+  box-shadow:
+    inset 0 1.5px 3px rgba(255, 255, 255, 0.38),
+    inset 0 -3px 8px rgba(45, 50, 145, 0.28);
+}
+
+.connection-button.connect-slider.connected .connect-slider-glow {
+  opacity: 1;
+}
+
+.connection-button.connect-slider.connected .connect-slider-thumb {
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #ffffff 74%, #edf2ff 100%);
+  box-shadow:
+    0 0 20px rgba(255, 255, 255, 0.82),
+    0 4px 14px rgba(35, 45, 130, 0.28);
+}
+
+.connection-button.connect-slider.connected .connect-slider-power {
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+/* Comet / Shooting-Star Sparkles inside Connected Track */
+.connect-sparkles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.connect-sparkle {
+  position: absolute;
+  width: var(--spark-size, 3px);
+  height: var(--spark-size, 3px);
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow:
+    0 0 5px 1px rgba(255, 255, 255, 0.95),
+    0 0 10px 2px rgba(199, 210, 254, 0.65);
+  opacity: 0.9;
+  transform: translate3d(0, 0, 0);
+  will-change: transform, opacity;
+}
+
+.connect-sparkle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 55%;
+  width: var(--spark-tail, 18px);
+  height: calc(var(--spark-size, 3px) * 0.62);
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(219, 234, 254, 0.42) 45%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  filter: blur(0.35px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .connect-sparkle {
+    animation: comet-glide var(--spark-duration, 2.6s) linear var(--spark-delay, 0s) infinite;
+  }
+}
+
+@keyframes comet-glide {
+  0% {
+    transform: translate3d(28px, 0, 0) scale(0.75);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+    transform: translate3d(18px, 0, 0) scale(1);
+  }
+  78% {
+    opacity: 0.88;
+    transform: translate3d(-24px, 0, 0) scale(0.95);
+  }
+  100% {
+    transform: translate3d(-38px, 0, 0) scale(0.6);
+    opacity: 0;
+  }
+}
+
+[data-theme="light"] .connect-slider-track {
+  background: linear-gradient(145deg, #e2e8f0 0%, #cbd5e1 100%);
+  border-color: rgba(100, 116, 139, 0.35);
+  box-shadow: inset 0 2px 6px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .connect-slider-thumb {
+  background: #ffffff;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.22);
 }
 
 @keyframes material-spin {

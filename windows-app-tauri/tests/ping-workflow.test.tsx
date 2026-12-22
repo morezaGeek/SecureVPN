@@ -10,6 +10,7 @@ import { UpdateProvider } from '../src/context/UpdateContext'
 import UpdateButton from '../src/components/UpdateButton'
 import { parseShareLink, parseSubscriptionData, generateShareLink } from '../src/utils/linkParser'
 import { pingTone, sortProfilesByPing } from '../src/utils/profilePresentation'
+import { detectCountryCode, stripFlagEmojis } from '../src/utils/flags'
 import { effectiveXhttpMode, withEffectiveXhttpMode } from '../src/types'
 const storage = new Map<string,string>()
 Object.assign(globalThis, {
@@ -223,13 +224,48 @@ async function run(){
  assert.ok(text(sidebarBtn().children).includes('Connected'));
  await flush(() => button(app, 'Connection').props.onClick());
  const homeBtn = () => app.root.findAllByType('button').find((b: any) => b.props.className?.includes('connection-button'))!;
+ assert.ok(homeBtn().props.className.includes('connect-slider'), 'Home connect button uses sliding pill toggle');
  assert.ok(homeBtn().props.className.includes('connected'));
  assert.equal(homeBtn().props['aria-pressed'], true);
+ assert.equal(app.root.findAll((n: any) => n.props?.className === 'connect-slider-thumb').length, 1, 'Sliding thumb is rendered');
+ assert.ok(app.root.findAll((n: any) => n.props?.className === 'connect-sparkle').length >= 5, 'Connected comet sparkles are rendered');
  await flush(() => homeBtn().props.onClick());
  assert.equal(sidebarDisconnectCalls, 1);
  assert.equal(sidebarBtn().props['aria-pressed'], false);
  assert.ok(sidebarBtn().props.className.includes('disconnected'));
+ assert.equal(app.root.findAll((n: any) => n.props?.className === 'connect-sparkle').length, 0, 'Comet sparkles clear when disconnected');
  await flush(() => app.unmount());
+ // Smart country parser + emoji stripping + circular flag rendering.
+ assert.equal(detectCountryCode('🇩🇪 DE2'), 'DE');
+ assert.equal(detectCountryCode('DE2'), 'DE');
+ assert.equal(detectCountryCode('FR2'), 'FR');
+ assert.equal(detectCountryCode('NL2'), 'NL');
+ assert.equal(detectCountryCode('Frankfurt am Main, Hesse, DE | MohammadReza'), 'DE');
+ assert.equal(detectCountryCode('United-Kingdom'), 'GB');
+ assert.equal(detectCountryCode('🇬🇧 UK-1'), 'GB');
+ assert.equal(detectCountryCode('سرور آلمان'), 'DE');
+ assert.equal(detectCountryCode('custom-node', undefined, 'nl.rahanetmci.com'), 'NL');
+ assert.equal(detectCountryCode('gozar-1', undefined, 'example.com'), '');
+ assert.equal(stripFlagEmojis('🇩🇪 DE2'), 'DE2');
+ assert.equal(stripFlagEmojis('🇳🇱 Netherlands'), 'Netherlands');
+ const flaggedProfiles = [
+  { ...fixtures[0], id: 'de2', name: '🇩🇪 DE2', serverAddress: '104.16.0.1' },
+  { ...fixtures[1], id: 'nl2', name: '🇳🇱 NL2', serverAddress: '172.67.199.247' },
+ ];
+ delete (api as any).fetchSubscription;
+ storage.set('vpn-profiles', JSON.stringify(flaggedProfiles));
+ storage.set('vpn-selected-profile', 'de2');
+ storage.set('vpn-last-screen', 'profiles');
+ await flush(() => { app = create(<App />); });
+ const flagCircles = app.root.findAll((n: any) => n.props?.className?.includes('country-flag-circle'));
+ assert.ok(flagCircles.some((n: any) => n.props['data-country-code'] === 'DE'), 'Selected DE2 card keeps its circular German flag');
+ assert.ok(flagCircles.some((n: any) => n.props['data-country-code'] === 'NL'), 'NL2 card renders circular Dutch flag');
+ assert.equal(app.root.findAll((n: any) => n.props?.className === 'config-card-selected-badge').length, 1, 'Selected card shows corner check badge over circular flag');
+ const de2CardName = app.root.findAll((n: any) => n.props?.className === 'config-card-name').map((n: any) => text(n.children));
+ assert.ok(de2CardName.includes('DE2') && !de2CardName.some((n: string) => n.includes('🇩🇪')), 'Redundant flag emoji is stripped next to circular SVG flag');
+ await flush(() => app.unmount());
+ storage.set('vpn-profiles', JSON.stringify(fixtures));
+ storage.set('vpn-selected-profile', 'gozar-1');
  // Independent Core Updates workflow: auto-check detects update, sidebar shows badge, manual check & install update version cleanly.
  let coreCheckCalls = 0, coreInstallCalls: string[] = [];
  let coreProgressCb: ((p: any) => void) | null = null;

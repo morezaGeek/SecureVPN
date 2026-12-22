@@ -169,7 +169,9 @@ pub async fn build_xray_outbound(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("none");
-            let mut user = json!({
+            let mut vless_settings = json!({
+                "address": server_ip,
+                "port": port,
                 "id": uuid,
                 "encryption": encryption
             });
@@ -180,16 +182,10 @@ pub async fn build_xray_outbound(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    user["flow"] = json!(flow);
+                    vless_settings["flow"] = json!(flow);
                 }
             }
-            json!({
-                "vnext": [{
-                    "address": server_ip,
-                    "port": port,
-                    "users": [user]
-                }]
-            })
+            vless_settings
         }
         "vmess" => {
             let cipher = cfg
@@ -199,22 +195,16 @@ pub async fn build_xray_outbound(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("auto");
             json!({
-                "vnext": [{
-                    "address": server_ip,
-                    "port": port,
-                    "users": [{
-                        "id": uuid,
-                        "security": cipher
-                    }]
-                }]
+                "address": server_ip,
+                "port": port,
+                "id": uuid,
+                "security": cipher
             })
         }
         "trojan" => json!({
-            "servers": [{
-                "address": server_ip,
-                "port": port,
-                "password": uuid
-            }]
+            "address": server_ip,
+            "port": port,
+            "password": uuid
         }),
         "shadowsocks" => {
             let method = cfg
@@ -224,12 +214,10 @@ pub async fn build_xray_outbound(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("aes-256-gcm");
             json!({
-                "servers": [{
-                    "address": server_ip,
-                    "port": port,
-                    "method": method,
-                    "password": uuid
-                }]
+                "address": server_ip,
+                "port": port,
+                "method": method,
+                "password": uuid
             })
         }
         _ => return Err(format!("Unsupported Xray protocol: {}", protocol)),
@@ -311,10 +299,7 @@ pub async fn build_xray_outbound(
             let clean_path = strip_ws_early_data_query(raw_path);
             stream_settings["wsSettings"] = json!({
                 "path": clean_path,
-                "host": host,
-                "headers": {
-                    "Host": host
-                }
+                "host": host
             });
         }
         "httpupgrade" => {

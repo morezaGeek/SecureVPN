@@ -181,8 +181,8 @@ export default function SettingsScreen() {
                         </label>
                         <span className="settings-label-description" id="vpn-core-description">
                             <b>Auto (Recommended)</b>: Uses Xray-core for XHTTP and sing-box for all other protocols.<br />
-                            <b>sing-box ({coreVersions.singbox || '1.14.9-lx.55'})</b>: Native single-core TUN for all V2Ray &amp; Hysteria2 links.<br />
-                            <b>Xray-core ({coreVersions.xray || '26.11.9'})</b>: Uses Xray for VLESS/VMess/Trojan/SS with sing-box WinTun bridge (Hysteria2 stays on sing-box).
+                            <b>sing-box ({coreVersions.singbox || '1.14.10-lx.60'})</b>: Native single-core TUN for all V2Ray &amp; Hysteria2 links.<br />
+                            <b>Xray-core ({coreVersions.xray || '26.12.22'})</b>: Uses Xray for VLESS/VMess/Trojan/SS with sing-box WinTun bridge (Hysteria2 stays on sing-box).
                         </span>
                     </div>
                     <select
@@ -194,8 +194,8 @@ export default function SettingsScreen() {
                         onChange={e => { void updateSettings({ vpnCore: e.target.value as VpnCorePreference }) }}
                     >
                         <option value="auto">Auto (Xray for XHTTP, sing-box for rest)</option>
-                        <option value="singbox">sing-box ({coreVersions.singbox || '1.14.9-lx.55'})</option>
-                        <option value="xray">Xray-core ({coreVersions.xray || '26.11.9'}) + sing-box TUN</option>
+                        <option value="singbox">sing-box ({coreVersions.singbox || '1.14.10-lx.60'})</option>
+                        <option value="xray">Xray-core ({coreVersions.xray || '26.12.22'}) + sing-box TUN</option>
                     </select>
                 </div>
 
@@ -453,7 +453,7 @@ export default function SettingsScreen() {
                         </h3>
                         <p style={{ color: 'var(--text-secondary)' }}>Version {packageJson.version}</p>
                         <p style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 4 }}>
-                            Cores: sing-box {coreVersions.singbox || '1.14.9-lx.55'} · Xray-core {coreVersions.xray || '26.11.9'}
+                            Cores: sing-box {coreVersions.singbox || '1.14.10-lx.60'} · Xray-core {coreVersions.xray || '26.12.22'}
                         </p>
                         <div style={{ marginTop: 'var(--spacing-md)' }}>
                             <UpdateButton />

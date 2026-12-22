@@ -1,7 +1,11 @@
-## آخرین انتشار Windows 2.0.50 و Android 1.1.20، 2026-12-21
+## آخرین انتشار Windows 2.0.51 و Android 1.1.20، 2026-12-23
+
+- **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `ac018dae847a121e290b7d6384573b95eae41564`، تگ `v2.0.51`. [ریلیز عمومی v2.0.51](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.51)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.51/SecureVPN-v2.0.51-Setup.exe)، `48,177,680` بایت. SHA256: `fedddd0c9c1430a9449e5dff163baa1be1688b371b432cfe2100f5279c07aaf5`. شامل هسته‌های `sing-box 1.14.10-lx.60` و `Xray-core 26.12.22`.
+- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `8481da8d516bb3bab0b077dcaaa857d4dace89be` (گیتهاب) / `07da04ba3fc98e818e81dba8cea74967fb041365` (Play)، تگ `v1.1.20` (`versionCode = 25`). [ریلیز عمومی v1.1.20](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.20).
+
+## انتشار پیشین Windows 2.0.50، 2026-12-21
 
 - **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `5d211e57268786b86b4ae5a9756de10b0f4308a2`، تگ `v2.0.50`. [ریلیز عمومی v2.0.50](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.50)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.50/SecureVPN-v2.0.50-Setup.exe)، `47,740,225` بایت. SHA256: `214d7421db13b2859479fd902cab301928abf93e160f7443df2105ab20758c0e`.
-- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `8481da8d516bb3bab0b077dcaaa857d4dace89be` (گیتهاب) / `07da04ba3fc98e818e81dba8cea74967fb041365` (Play)، تگ `v1.1.20` (`versionCode = 25`). [ریلیز عمومی v1.1.20](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.20).
 
 ## انتشار پیشین Windows 2.0.49، 2026-12-21
 

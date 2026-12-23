@@ -1,4 +1,4 @@
-> وضعیت فعلی 2026-12-23: هر دو نسخهٔ **Windows `v2.0.51`** (مخزن `morezaGeek/SecureVPN`، کامیت `ac018da`، [ریلیز v2.0.51](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.51)) و **Android `1.1.21` (`versionCode 26`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `7020724`، [ریلیز v1.1.21](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.21)) با آخرین هسته‌های **`sing-box 1.14.10-lx.60`** + **`Xray-core 26.12.22`** (قالب جدید flat `settings` و هم‌ترازی 16KB در اندروید)، بررسی آپدیت هسته‌ها در Settings، دکمه اتصال کشویی با افکت ستاره دنباله‌دار و پرچم‌های دایره‌ای + مفسر هوشمند کشور ساخته، تست و منتشر شدند.
+> وضعیت فعلی 2026-12-23: هر دو نسخهٔ **Windows `v2.0.51`** (مخزن `morezaGeek/SecureVPN`، کامیت `ac018da`، [ریلیز v2.0.51](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.51)) و **Android `1.1.22` (`versionCode 27`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `3663431`، [ریلیز v1.1.22](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.22)) با آخرین هسته‌های **`sing-box 1.14.10-lx.60`** + **`Xray-core 26.12.22`** (قالب جدید flat `settings` و هم‌ترازی 16KB در اندروید)، بررسی آپدیت هسته‌ها در Settings، دکمه اتصال کشویی با لوپ پیوسته و بدون پرش انیمیشن ستاره دنباله‌دار و پرچم‌های دایره‌ای + مفسر هوشمند کشور ساخته، تست و منتشر شدند.
 
 > وضعیت تاریخی 2026-12-13: نسخهٔ **Windows `v2.0.47`** (کامیت `3c34973`، [ریلیز v2.0.47](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.47)) با دکمه اتصال سریع سایدبار منتشر شد.
 
@@ -20,6 +20,15 @@
 > ۴. **درخواست کاربر برای نسخهٔ بعد Windows، 2026-10-04:** ابتدا سورس و ریلیز نسخهٔ جدید را روی GitHub منتشر کن؛ سپس از داخل نسخهٔ نصب‌شده (اکنون2.0.36) نشان Update و مسیر دانلود/نصب را تست کن. پیش از این آزمون نسخهٔ جدید را دستی نصب نکن. ترتیب و معیارهای تأیید در GITHUB_PUBLISH.md ثبت شده‌اند.
 
 > **دسترسی GitHub، به‌روزرسانی2026-10-03:** توکن معتبر جدید فقط در فایل محلی `scratch/github-token.private.txt` است؛ برای Antigravity، مسیر و روش انتشار در [GITHUB_PUBLISH.md](GITHUB_PUBLISH.md) ثبت شده‌اند. مقدار توکن وارد Git نشود؛ از توکن‌های قدیمی یا credential store استفاده نشود.
+
+## Android 1.1.22 (versionCode 27) — اصلاح لوپ پیوستهٔ انیمیشن حالت متصل بدون پرش، 2026-12-23
+- بازطراحی `ConnectedCometSparkles` در [`ConnectionButton.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/ui/components/ConnectionButton.kt) به‌طوری که هر ذرهٔ ستاره دنباله‌دار روی چرخهٔ مستقل `infiniteRepeatable` با `StartOffsetType.FastForward` و محوشدن نرم smoothstep در ابتدا و انتها حرکت کند و پرش ~۳ ثانیه‌ای ناشی از ریست ساعت سراسری کاملاً حذف شود.
+- `:app:testDebugUnitTest`، `:app:testReleaseUnitTest`، `:app:lintVitalRelease`، `apksigner verify` و `audit-bundle-native.py` (`all_64bit_load_and_relro_aligned_16kb: true`) روی هر ۴ APK پاس شدند. کامیت `3663431149f47b02a0d0c3cd40a82e235196caf4` با تگ `v1.1.22` پوش و [ریلیز عمومی v1.1.22](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.22) منتشر شد:
+  - `SecureVPN-1.1.22-arm64-v8a.apk` (`42,247,913` بایت، SHA-256: `069c372174bc2acbdc254c719e4d92aaba738ef0fcf570b385c7ec143db2da07`)
+  - `SecureVPN-1.1.22-armeabi-v7a.apk` (`43,380,829` بایت، SHA-256: `1fd5fc14a0f419470a1ba2a9564121ce1203dd389e6a9d80f05991240621afd4`)
+  - `SecureVPN-1.1.22-x86.apk` (`46,478,517` بایت، SHA-256: `46aff6ca5cc28f4ee3a21809ace1da37c17d4d35436f6d00fdd7d50e98806590`)
+  - `SecureVPN-1.1.22-x86_64.apk` (`45,190,393` بایت، SHA-256: `e330f366db8266195c2b30b1b3ad910f9ade0f4a73ddf5644cc29be67cfb4a1f`)
+  - `SHA256SUMS.txt` (`381` بایت، SHA-256: `66c9b7a941aaced18f7ccd589e4889324ff9d46949c0f3dc407e42253eb351f9`)
 
 ## Android 1.1.21 (versionCode 26) — آخرین هسته‌های دوگانه (`sing-box 1.14.10-lx.60` + `Xray-core 26.12.22`)، بخش `Core Updates`، دکمه اتصال کشویی و پرچم‌های دایره‌ای، 2026-12-23
 - **ارتقای هر دو هسته بومی با هم‌ترازی کامل 16KB در هر ۴ ABI (`arm64-v8a`، `armeabi-v7a`، `x86`، `x86_64`):**

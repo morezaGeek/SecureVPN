@@ -1,7 +1,11 @@
-## آخرین انتشار Windows 2.0.51 و Android 1.1.21، 2026-12-23
+## آخرین انتشار Windows 2.0.51 و Android 1.1.22، 2026-12-23
 
 - **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `ac018dae847a121e290b7d6384573b95eae41564`، تگ `v2.0.51`. [ریلیز عمومی v2.0.51](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.51)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.51/SecureVPN-v2.0.51-Setup.exe)، `48,177,680` بایت. SHA256: `fedddd0c9c1430a9449e5dff163baa1be1688b371b432cfe2100f5279c07aaf5`. شامل هسته‌های `sing-box 1.14.10-lx.60` و `Xray-core 26.12.22`.
-- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `7020724cb1e55381e14d75f751ebec5dd757f6c7`، تگ `v1.1.21` (`versionCode = 26`). [ریلیز عمومی v1.1.21](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.21) شامل ۴ فایل APK هم‌تراز 16KB (`arm64-v8a`: `42,247,333` بایت، `armeabi-v7a`: `43,380,249` بایت، `x86`: `46,477,937` بایت، `x86_64`: `45,189,813` بایت) و `SHA256SUMS.txt` با هسته‌های `sing-box 1.14.10-lx.60` و `Xray-core 26.12.22`.
+- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `3663431149f47b02a0d0c3cd40a82e235196caf4`، تگ `v1.1.22` (`versionCode = 27`). [ریلیز عمومی v1.1.22](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.22) شامل ۴ فایل APK هم‌تراز 16KB (`arm64-v8a`: `42,247,913` بایت، `armeabi-v7a`: `43,380,829` بایت، `x86`: `46,478,517` بایت، `x86_64`: `45,190,393` بایت) و `SHA256SUMS.txt` با اصلاح لوپ پیوسته انیمیشن حالت متصل.
+
+## انتشار پیشین Android 1.1.21، 2026-12-23
+
+- **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `7020724cb1e55381e14d75f751ebec5dd757f6c7`، تگ `v1.1.21` (`versionCode = 26`). [ریلیز عمومی v1.1.21](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.21).
 
 ## انتشار پیشین Android 1.1.20، 2026-12-13
 

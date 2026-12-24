@@ -4,6 +4,8 @@ import type {
     CoreUpdatePhase,
     CoreUpdateProgress,
     CoreUpdatesReport,
+    RulesStatusReport,
+    RulesUpdateProgress,
     UpdateInfo,
     UpdateProgress
 } from '../types/electron'
@@ -39,6 +41,16 @@ interface Updates {
     refreshCoreVersions: () => Promise<void>
     checkCoreUpdates: (silent?: boolean) => Promise<void>
     installCoreUpdate: (core: CoreId) => Promise<void>
+
+    rulesReport: RulesStatusReport | null
+    rulesChecking: boolean
+    rulesChecked: boolean
+    rulesInstalling: boolean
+    rulesProgress: RulesUpdateProgress | null
+    rulesError: string
+    rulesNotice: string
+    checkRulesUpdates: (silent?: boolean) => Promise<void>
+    installRulesUpdate: () => Promise<void>
 }
 
 const Context = createContext<Updates | null>(null)
@@ -66,6 +78,96 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     const coreCheckingRef = useRef(false)
     const coreInstallingRef = useRef(false)
     const lastCoreCheck = useRef(0)
+
+    const [rulesReport, setRulesReport] = useState<RulesStatusReport | null>(null)
+    const [rulesChecking, setRulesChecking] = useState(false)
+    const [rulesChecked, setRulesChecked] = useState(false)
+    const [rulesInstalling, setRulesInstalling] = useState(false)
+    const [rulesProgress, setRulesProgress] = useState<RulesUpdateProgress | null>(null)
+    const [rulesError, setRulesError] = useState('')
+    const [rulesNotice, setRulesNotice] = useState('')
+    const rulesCheckingRef = useRef(false)
+    const rulesInstallingRef = useRef(false)
+    const lastRulesCheck = useRef(0)
+
+    const refreshRulesStatus = useCallback(async () => {
+        const api = window.electronAPI
+        if (!api?.getRulesStatus) return
+        try {
+            const status = await api.getRulesStatus()
+            if (status) {
+                setRulesReport(prev => prev ? { ...prev, ...status, latestVersion: prev.latestVersion, latestUpdatedAt: prev.latestUpdatedAt, updateAvailable: prev.updateAvailable } : status)
+            }
+        } catch {
+            // Keep previously loaded status
+        }
+    }, [])
+
+    const checkRulesUpdates = useCallback(async (silent = false) => {
+        const api = window.electronAPI
+        if (!api?.checkRulesUpdates || rulesCheckingRef.current || rulesInstallingRef.current) return
+        rulesCheckingRef.current = true
+        lastRulesCheck.current = Date.now()
+        setRulesChecking(true)
+        if (!silent) {
+            setRulesError('')
+            setRulesNotice('')
+        }
+        try {
+            const report = await api.checkRulesUpdates()
+            setRulesReport(report)
+            setRulesChecked(true)
+            if (report.error && !silent) {
+                setRulesError(report.error)
+            } else {
+                setRulesError('')
+            }
+        } catch (err) {
+            if (!silent) setRulesError(String(err))
+        } finally {
+            rulesCheckingRef.current = false
+            setRulesChecking(false)
+        }
+    }, [])
+
+    const installRulesUpdate = useCallback(async () => {
+        const api = window.electronAPI
+        if (!api?.installRulesUpdate || rulesInstallingRef.current) return
+        rulesInstallingRef.current = true
+        setRulesInstalling(true)
+        setRulesProgress({ completed: 0, total: 12, currentFile: 'Preparing…', phase: 'downloading' })
+        setRulesError('')
+        setRulesNotice('')
+        let unlisten: (() => void) | undefined
+        try {
+            unlisten = await api.onRulesUpdateProgress?.((progress: RulesUpdateProgress) => {
+                setRulesProgress(progress)
+            })
+            const result = await api.installRulesUpdate()
+            setRulesReport(prev => ({
+                currentVersion: result.version,
+                currentUpdatedAt: result.updatedAt,
+                latestVersion: result.version,
+                latestUpdatedAt: result.updatedAt,
+                updateAvailable: false,
+                rulesCount: result.fileCount,
+                source: prev?.source || 'chocolate4u/Iran-sing-box-rules',
+                usingUpdatedRules: true,
+                error: null,
+                checkedAt: Date.now()
+            }))
+            setRulesChecked(true)
+            const kb = Math.max(1, Math.round(result.totalBytes / 1024))
+            setRulesNotice(`Iran routing rules updated to ${result.version} (${result.fileCount} rule-sets, ${kb} KB). Reconnect VPN to apply.`)
+        } catch (err) {
+            setRulesError(String(err))
+        } finally {
+            unlisten?.()
+            setRulesInstalling(false)
+            setRulesProgress(null)
+            rulesInstallingRef.current = false
+        }
+    }, [])
 
     const refreshCoreVersions = useCallback(async () => {
         const api = window.electronAPI
@@ -205,23 +307,27 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         void refreshCoreVersions()
+        void refreshRulesStatus()
         void check(true)
         void checkCoreUpdates(true)
+        void checkRulesUpdates(true)
         const timer = window.setInterval(() => {
             void check(true)
             void checkCoreUpdates(true)
+            void checkRulesUpdates(true)
         }, 6 * 60 * 60 * 1000)
         const onFocus = () => {
             const now = Date.now()
             if (now - lastCheck.current > 60 * 60 * 1000) void check(true)
             if (now - lastCoreCheck.current > 60 * 60 * 1000) void checkCoreUpdates(true)
+            if (now - lastRulesCheck.current > 6 * 60 * 60 * 1000) void checkRulesUpdates(true)
         }
         window.addEventListener('focus', onFocus)
         return () => {
             window.clearInterval(timer)
             window.removeEventListener('focus', onFocus)
         }
-    }, [check, checkCoreUpdates, refreshCoreVersions])
+    }, [check, checkCoreUpdates, checkRulesUpdates, refreshCoreVersions, refreshRulesStatus])
 
     const coreUpdatesAvailableCount =
         (coreReport?.singbox.updateAvailable ? 1 : 0) +
@@ -250,7 +356,16 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
                 coreUpdatesAvailableCount,
                 refreshCoreVersions,
                 checkCoreUpdates,
-                installCoreUpdate
+                installCoreUpdate,
+                rulesReport,
+                rulesChecking,
+                rulesChecked,
+                rulesInstalling,
+                rulesProgress,
+                rulesError,
+                rulesNotice,
+                checkRulesUpdates,
+                installRulesUpdate
             }}
         >
             {children}

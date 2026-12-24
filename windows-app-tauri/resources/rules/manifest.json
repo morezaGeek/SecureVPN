@@ -1,0 +1,68 @@
+{
+    "updatedAt":  "2026-12-23T11:52:29Z",
+    "source":  "chocolate4u/Iran-sing-box-rules",
+    "commitSha":  "cb5dc2a681fa9146f38274331807cca146f450af",
+    "version":  "202612231152",
+    "files":  [
+                  {
+                      "sha256":  "123d66c7868c8a172fb35c34f1934ad35215739ace78a4c174b8c644c681d94f",
+                      "name":  "geoip-ir.srs",
+                      "size":  14391
+                  },
+                  {
+                      "sha256":  "7e75f2b8855fb6a74e6b831656023ab73f02f8c8cb87c60996aef3bd4d90b613",
+                      "name":  "geoip-arvancloud.srs",
+                      "size":  133
+                  },
+                  {
+                      "sha256":  "8dece2c7c4bf732e97b361466c4b44a3627a8c2728f33ca1d1bf41725dbb1a65",
+                      "name":  "geoip-derakcloud.srs",
+                      "size":  206
+                  },
+                  {
+                      "sha256":  "94488aa2f462f7894100b81b20da642eb17706238ccb0ba3b1d3eb29f5af0052",
+                      "name":  "geoip-parspack.srs",
+                      "size":  337
+                  },
+                  {
+                      "sha256":  "d4b6fa3700570b216d49b2f8110587aaf41c58fdd08423c8db03ac9bc9e238c3",
+                      "name":  "geoip-iranserver.srs",
+                      "size":  125
+                  },
+                  {
+                      "sha256":  "818442c888a0185a95a3067de50a4c3ca34761463107c50868a4fb9973bef80e",
+                      "name":  "geoip-irgfw-other-injected-ips.srs",
+                      "size":  36
+                  },
+                  {
+                      "sha256":  "cc95dcfea71b71836369ded1e21fa1e414b28338e80fe5d4a99cac1b099f93c3",
+                      "name":  "geosite-category-gov-ir.srs",
+                      "size":  299
+                  },
+                  {
+                      "sha256":  "98012555f39f77b6fb5b1992430c7d3713cf0fa20100107a6d36cfad7edd909d",
+                      "name":  "geosite-category-bank-ir.srs",
+                      "size":  282
+                  },
+                  {
+                      "sha256":  "b93cdcc93de571e8a303dbf570d3c4af0bc6a951408620923e0d723e44cfd3f9",
+                      "name":  "geosite-category-payment-ir.srs",
+                      "size":  219
+                  },
+                  {
+                      "sha256":  "2c996aa3323e941c68bdd907d4ad138a3bf1cb278674d8e07cc05703984599b3",
+                      "name":  "geosite-category-bourse-ir.srs",
+                      "size":  451
+                  },
+                  {
+                      "sha256":  "51c0a0c6f0f4bad0045a152889b6d59973285d11b4b0d8bd5bf2f8413e3b8484",
+                      "name":  "geosite-category-insurance-ir.srs",
+                      "size":  226
+                  },
+                  {
+                      "sha256":  "18adc80ec9732ca897f2af22d98e96fc94a15330d55646519c7a545d55f1689e",
+                      "name":  "geosite-category-ir.srs",
+                      "size":  222816
+                  }
+              ]
+}

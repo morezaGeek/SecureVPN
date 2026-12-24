@@ -582,14 +582,25 @@ fn tunnel_dns_server(endpoint: &str) -> Result<Value, String> {
     Ok(server)
 }
 
+#[allow(dead_code)]
 pub async fn build_singbox_config(profile: &Value, config_path: &Path) -> Result<(), String> {
-    build_singbox_config_with_upstream(profile, config_path, None).await
+    build_singbox_config_with_rules(profile, config_path, None, None).await
 }
 
+#[allow(dead_code)]
 pub async fn build_singbox_config_with_upstream(
     profile: &Value,
     config_path: &Path,
     xray_upstream: Option<(String, String, u16, Option<(String, String)>)>,
+) -> Result<(), String> {
+    build_singbox_config_with_rules(profile, config_path, xray_upstream, None).await
+}
+
+pub async fn build_singbox_config_with_rules(
+    profile: &Value,
+    config_path: &Path,
+    xray_upstream: Option<(String, String, u16, Option<(String, String)>)>,
+    explicit_rules_dir: Option<PathBuf>,
 ) -> Result<(), String> {
     let prefer_ipv6 = prefer_ipv6(profile);
     let dns_strategy = if prefer_ipv6 { "prefer_ipv6" } else { "ipv4_only" };
@@ -724,11 +735,56 @@ pub async fn build_singbox_config_with_upstream(
         }));
     }
 
+    let active_rules_dir = if bypass_iran_routes {
+        explicit_rules_dir
+            .filter(|d| crate::rules_updater::dir_has_complete_valid_rules(d))
+            .or_else(|| crate::rules_updater::resolve_active_rules_dir(None).map(|(p, _)| p))
+    } else {
+        None
+    };
+
     if bypass_iran_routes {
-        dns_rules.push(json!({
-            "domain_suffix": [".ir"],
-            "server": "direct-dns"
-        }));
+        if active_rules_dir.is_some() {
+            // Tier 1: Critical Iranian government, banking, payment, bourse & insurance portals
+            // always resolve via local direct-dns so domestic authoritative NS / GeoDNS never fail.
+            dns_rules.push(json!({
+                "rule_set": crate::rules_updater::CRITICAL_IRAN_DOMAIN_TAGS,
+                "server": "direct-dns"
+            }));
+            dns_rules.push(json!({
+                "domain_suffix": [".gov.ir", ".shaparak.ir"],
+                "server": "direct-dns"
+            }));
+            // Tier 2: Evaluate other .ir & Iranian-hosted domains against direct-dns, but ONLY
+            // accept the answer when it resolves to a verified public Iranian IP or domestic CDN
+            // (rejecting foreign-hosted .ir, poisoned 10.10.34.x private IPs, and GFW-injected IPs).
+            // Anything rejected falls through cleanly to proxy-dns (DoH over VPN).
+            dns_rules.push(json!({
+                "rule_set": [crate::rules_updater::IRAN_EVAL_DOMAIN_TAG],
+                "action": "evaluate",
+                "server": "direct-dns",
+                "timeout": "2s"
+            }));
+            dns_rules.push(json!({
+                "type": "logical",
+                "mode": "and",
+                "rules": [
+                    { "rule_set": [crate::rules_updater::IRAN_EVAL_DOMAIN_TAG] },
+                    { "match_response": true, "ip_accept_any": true },
+                    { "match_response": true, "rule_set": crate::rules_updater::IRAN_IP_RULE_TAGS },
+                    { "match_response": true, "ip_is_private": true, "invert": true },
+                    { "match_response": true, "rule_set": [crate::rules_updater::IRAN_INJECTED_IP_TAG], "invert": true }
+                ],
+                "action": "respond"
+            }));
+        } else {
+            // Offline safety fallback if .srs files are absent: only force .gov.ir & .shaparak.ir
+            // to direct-dns; all other .ir resolve via proxy-dns and route by IRAN_IP_CIDRS.
+            dns_rules.push(json!({
+                "domain_suffix": [".gov.ir", ".shaparak.ir"],
+                "server": "direct-dns"
+            }));
+        }
     }
 
     if use_fake_ip {
@@ -799,8 +855,17 @@ pub async fn build_singbox_config_with_upstream(
     }
 
     if bypass_iran_routes {
+        // Tier 1: Critical government, banking, payment, bourse & insurance sites always go direct
+        // so multi-domain auth/Shaparak payment flows never suffer from mixed-IP session breaks.
+        // Blanket ".ir -> direct" is intentionally NOT used so foreign-hosted .ir domains stay on VPN.
+        if active_rules_dir.is_some() {
+            route_rules.push(json!({
+                "rule_set": crate::rules_updater::CRITICAL_IRAN_DOMAIN_TAGS,
+                "outbound": "direct"
+            }));
+        }
         route_rules.push(json!({
-            "domain_suffix": [".ir"],
+            "domain_suffix": [".gov.ir", ".shaparak.ir"],
             "outbound": "direct"
         }));
     }
@@ -825,10 +890,17 @@ pub async fn build_singbox_config_with_upstream(
     }
 
     if bypass_iran_routes {
-        route_rules.push(json!({
-            "ip_cidr": crate::iran_ips::IRAN_IP_CIDRS,
-            "outbound": "direct"
-        }));
+        if active_rules_dir.is_some() {
+            route_rules.push(json!({
+                "rule_set": crate::rules_updater::IRAN_IP_RULE_TAGS,
+                "outbound": "direct"
+            }));
+        } else {
+            route_rules.push(json!({
+                "ip_cidr": crate::iran_ips::IRAN_IP_CIDRS,
+                "outbound": "direct"
+            }));
+        }
     }
 
     route_rules.push(json!({ "clash_mode": "Direct", "outbound": "direct" }));
@@ -889,6 +961,7 @@ pub async fn build_singbox_config_with_upstream(
         "route": {
             "auto_detect_interface": true,
             "default_domain_resolver": "direct-dns",
+            "rule_set": active_rules_dir.as_deref().map(crate::rules_updater::build_singbox_rule_sets).unwrap_or_default(),
             "rules": route_rules,
             "final": "proxy"
         },
@@ -1112,9 +1185,13 @@ mod tests {
         let dns_rules = config["dns"]["rules"].as_array().unwrap();
         assert!(!dns_rules.iter().any(|rule| rule["server"] == "fakeip"));
         let route_rules = config["route"]["rules"].as_array().unwrap();
-        let bypass_ir = route_rules.iter().position(|rule| rule["domain_suffix"] == json!([".ir"])).unwrap();
+        let bypass_gov = route_rules.iter().position(|rule| rule["domain_suffix"] == json!([".gov.ir", ".shaparak.ir"])).unwrap();
         let resolve = route_rules.iter().position(|rule| rule["action"] == "resolve").unwrap();
-        assert!(bypass_ir < resolve);
+        let bypass_iran_ip = route_rules.iter().position(|rule| {
+            rule["rule_set"].as_array().is_some_and(|a| a.contains(&json!("geoip-ir")))
+        }).unwrap();
+        assert!(bypass_gov < resolve);
+        assert!(resolve < bypass_iran_ip);
 
         profile["tunnelDnsUrl"] = json!("https://resolver.example.com:8443/query?name=default");
         profile["tunnelDnsFakeIp"] = json!(true);
@@ -1516,5 +1593,85 @@ mod tests {
         assert!(excluded.contains(&json!("198.51.100.42/32")));
         assert!(excluded.contains(&json!("198.51.100.99/32")));
         let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[tokio::test]
+    async fn precision_iran_routing_avoids_blanket_ir_bypass_and_validates_with_singbox_in_real_and_fakeip_modes() {
+        let bundled_core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/singbox/sing-box.exe");
+        for fake_ip in [false, true] {
+            let config_path = std::env::temp_dir().join(format!(
+                "securevpn-iran-precision-{}-{}.json",
+                fake_ip,
+                std::process::id()
+            ));
+            let profile = json!({
+                "protocol": "vless",
+                "serverAddress": "198.51.100.10",
+                "port": 443,
+                "bypassIranRoutes": true,
+                "bypassPrivateIps": true,
+                "tunnelDnsFakeIp": fake_ip,
+                "singboxConfig": {
+                    "uuid": "00000000-0000-4000-8000-000000000001",
+                    "transport": "ws",
+                    "security": "tls",
+                    "sni": "cdn.example.com"
+                }
+            });
+            build_singbox_config(&profile, &config_path).await.unwrap();
+
+            if bundled_core.is_file() {
+                let check = Command::new(&bundled_core)
+                    .args(["check", "-c"])
+                    .arg(&config_path)
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(
+                    check.status.success(),
+                    "sing-box check failed (fake_ip={fake_ip}): {}",
+                    String::from_utf8_lossy(&check.stderr)
+                );
+            }
+
+            let config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+            let route_rules = config["route"]["rules"].as_array().unwrap();
+            // Must NEVER contain blanket ".ir" direct route!
+            assert!(
+                !route_rules.iter().any(|r| {
+                    r.get("outbound").and_then(Value::as_str) == Some("direct")
+                        && r.get("domain_suffix")
+                            .and_then(Value::as_array)
+                            .is_some_and(|arr| arr.iter().any(|s| s == ".ir" || s == "ir"))
+                }),
+                "Blanket .ir direct route must be removed so foreign-hosted .ir stays on VPN"
+            );
+            // Must contain Tier 1 critical gov/bank/payment rule_set + .gov.ir/.shaparak.ir direct route
+            assert!(route_rules.iter().any(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some("direct")
+                    && r.get("rule_set")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.contains(&json!("geosite-gov-ir")) && arr.contains(&json!("geosite-payment-ir")))
+            }));
+            // Must contain IP-based Iran + domestic CDN rule_set direct route
+            assert!(route_rules.iter().any(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some("direct")
+                    && r.get("rule_set")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.contains(&json!("geoip-ir")) && arr.contains(&json!("geoip-arvancloud")))
+            }));
+            // Must contain sing-box 1.14 evaluate + match_response + respond DNS verification
+            let dns_rules = config["dns"]["rules"].as_array().unwrap();
+            assert!(dns_rules.iter().any(|r| {
+                r.get("action").and_then(Value::as_str) == Some("evaluate")
+                    && r.get("server").and_then(Value::as_str) == Some("direct-dns")
+            }));
+            assert!(dns_rules.iter().any(|r| {
+                r.get("action").and_then(Value::as_str) == Some("respond")
+                    && r.get("type").and_then(Value::as_str) == Some("logical")
+            }));
+
+            let _ = std::fs::remove_file(&config_path);
+        }
     }
 }

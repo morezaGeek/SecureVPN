@@ -10,6 +10,16 @@ import SubscriptionBadge from '../components/SubscriptionBadge'
 
 type LatencyTestMode = 'manual' | '1s' | '5s' | '30s' | '60s'
 
+const LATENCY_MODE_STORAGE_KEY = 'vpn-latency-mode'
+
+function readInitialLatencyMode(): LatencyTestMode {
+    const saved = localStorage.getItem(LATENCY_MODE_STORAGE_KEY)
+    if (saved === 'manual' || saved === '1s' || saved === '5s' || saved === '30s' || saved === '60s') {
+        return saved
+    }
+    return '5s'
+}
+
 const SLIDER_MAX_TRAVEL = 82
 
 const CONNECTED_SPARKLES: Array<{ top: string; left: string; size: number; tail: number; duration: string; delay: string }> = [
@@ -27,8 +37,13 @@ export default function HomeScreen() {
     const orderedProfiles = orderProfilesBySubscription(profiles, subscriptions)
     const [latency, setLatency] = useState<number | null>(null)
     const [isTestingLatency, setIsTestingLatency] = useState(false)
-    const [latencyTestMode, setLatencyTestMode] = useState<LatencyTestMode>('manual')
+    const [latencyTestMode, setLatencyTestMode] = useState<LatencyTestMode>(readInitialLatencyMode)
     const latencyIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+    const handleLatencyModeChange = (mode: LatencyTestMode) => {
+        setLatencyTestMode(mode)
+        localStorage.setItem(LATENCY_MODE_STORAGE_KEY, mode)
+    }
     const [dragOffset, setDragOffset] = useState<number | null>(null)
     const dragStateRef = useRef<{ pointerId: number; startX: number; baseOffset: number; moved: boolean } | null>(null)
     const suppressClickRef = useRef(false)
@@ -88,10 +103,9 @@ export default function HomeScreen() {
             latencyIntervalRef.current = null
         }
 
-        // Reset latency when disconnected
+        // Reset latency when disconnected (keep user's selected polling interval, default 5s)
         if (connectionState !== 'connected') {
             setLatency(null)
-            setLatencyTestMode('manual')
             return
         }
 
@@ -210,7 +224,7 @@ export default function HomeScreen() {
     }
 
     const getPingDisplay = (value: number | null) => {
-        if (isTestingLatency) return '...'
+        if (isTestingLatency && (value === null || value < 0)) return '...'
         if (value === null) return '—'
         if (value < 0) return 'Error'
         return `${value}ms`
@@ -448,7 +462,7 @@ export default function HomeScreen() {
                         <button
                             className="btn btn-sm btn-outline"
                             onClick={testLatency}
-                            disabled={isTestingLatency || latencyTestMode !== 'manual'}
+                            disabled={isTestingLatency}
                             title="Test latency now"
                         >
                             Test
@@ -456,7 +470,7 @@ export default function HomeScreen() {
                         <select
                             className="form-input form-select latency-mode-select"
                             value={latencyTestMode}
-                            onChange={(e) => setLatencyTestMode(e.target.value as LatencyTestMode)}
+                            onChange={(e) => handleLatencyModeChange(e.target.value as LatencyTestMode)}
                         >
                             <option value="manual">Manual</option>
                             <option value="1s">Every 1s</option>

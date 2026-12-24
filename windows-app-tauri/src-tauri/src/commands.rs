@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 
 use crate::ipv6::{prefer_ipv6, Ipv6Block};
 use crate::openconnect::{spawn_openconnect, cleanup_openconnect_routes, resolve_host_to_ip, fetch_openconnect_groups};
-use crate::singbox::{build_singbox_batch_test_config, build_singbox_config, build_singbox_config_with_upstream, resolve_hostname_to_ip, run_tcp_ping, spawn_singbox};
+use crate::singbox::{build_singbox_batch_test_config, build_singbox_config_with_rules, resolve_hostname_to_ip, run_tcp_ping, spawn_singbox};
 use crate::state::{VpnLog, VpnState, VpnStats};
 use crate::xray::{ActiveEngine, build_xray_batch_test_config, build_xray_config, detect_core_version, extra_download_host, resolve_engine, spawn_xray};
 
@@ -214,6 +214,24 @@ pub async fn vpn_connect(
             let sb_bin = resolve_binary(&app, "singbox/sing-box.exe")?;
             let sb_ver = detect_core_version(&sb_bin).await.unwrap_or_else(|| "sing-box".into());
             let sb_config_path = std::env::temp_dir().join("secure-vpn-singbox.json");
+            let active_rules = crate::rules_updater::resolve_active_rules_dir(Some(&app));
+            let active_rules_dir = active_rules.as_ref().map(|(p, _)| p.clone());
+            if profile.get("bypassIranRoutes").and_then(Value::as_bool).unwrap_or(false) {
+                if let Some((ref dir, is_user)) = active_rules {
+                    let ver = crate::rules_updater::read_manifest(dir)
+                        .map(|m| m.version)
+                        .unwrap_or_else(|| "bundled".into());
+                    let _ = app.emit("vpn:log", VpnLog {
+                        level: "info".into(),
+                        message: format!(
+                            "Iran routing rules: {} ({}, gov/bank/payment + IP-verified .ir)",
+                            ver,
+                            if is_user { "updated" } else { "bundled" }
+                        ),
+                        timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                    });
+                }
+            }
 
             match engine {
                 ActiveEngine::Xray => {
@@ -229,10 +247,11 @@ pub async fn vpn_connect(
                     } else {
                         None
                     };
-                    build_singbox_config_with_upstream(
+                    build_singbox_config_with_rules(
                         &profile,
                         &sb_config_path,
                         Some((raw_addr, server_ip, xray_port, extra_dl)),
+                        active_rules_dir.clone(),
                     )
                     .await?;
 
@@ -274,7 +293,7 @@ pub async fn vpn_connect(
                         message: format!("Core: sing-box {} (WinTun)", sb_ver),
                         timestamp: chrono::Utc::now().timestamp_millis() as u64,
                     });
-                    build_singbox_config(&profile, &sb_config_path).await?;
+                    build_singbox_config_with_rules(&profile, &sb_config_path, None, active_rules_dir.clone()).await?;
                     let sb_pid = spawn_singbox(
                         app.clone(), sb_bin, sb_config_path, state.is_running.clone(),
                         state.vpn_state.clone(), state.session.clone(), session,

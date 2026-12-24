@@ -51,6 +51,32 @@ export interface CoreInstallResult {
     disconnectedVpn: boolean
 }
 
+export interface RulesStatusReport {
+    currentVersion: string | null
+    currentUpdatedAt: string | null
+    latestVersion: string | null
+    latestUpdatedAt: string | null
+    updateAvailable: boolean
+    rulesCount: number
+    source: string
+    usingUpdatedRules: boolean
+    error?: string | null
+    checkedAt: number
+}
+export type RulesUpdatePhase = 'downloading' | 'verifying' | 'installing'
+export interface RulesUpdateProgress {
+    completed: number
+    total: number
+    currentFile: string
+    phase: RulesUpdatePhase
+}
+export interface RulesInstallResult {
+    version: string
+    updatedAt: string
+    fileCount: number
+    totalBytes: number
+}
+
 export interface ElectronAPI {
     checkUpdate: () => Promise<UpdateInfo | null>
     installUpdate: () => Promise<void>
@@ -58,6 +84,10 @@ export interface ElectronAPI {
     checkCoreUpdates?: () => Promise<CoreUpdatesReport>
     installCoreUpdate?: (core: CoreId) => Promise<CoreInstallResult>
     onCoreUpdateProgress?: (callback: (progress: CoreUpdateProgress) => void) => Promise<() => void>
+    getRulesStatus?: () => Promise<RulesStatusReport>
+    checkRulesUpdates?: () => Promise<RulesStatusReport>
+    installRulesUpdate?: () => Promise<RulesInstallResult>
+    onRulesUpdateProgress?: (callback: (progress: RulesUpdateProgress) => void) => Promise<() => void>
     minimize: () => Promise<void>
     maximize: () => Promise<void>
     close: () => Promise<void>

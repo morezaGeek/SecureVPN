@@ -25,6 +25,10 @@ export function setupTauriBridge() {
         checkCoreUpdates: () => invoke('core_check_updates'),
         installCoreUpdate: (core) => invoke('core_install_update', { core }),
         onCoreUpdateProgress: (callback) => listen('core:updateProgress', event => callback(event.payload as import('../types/electron').CoreUpdateProgress)),
+        getRulesStatus: () => invoke('rules_get_status'),
+        checkRulesUpdates: () => invoke('rules_check_updates'),
+        installRulesUpdate: () => invoke('rules_install_update'),
+        onRulesUpdateProgress: (callback) => listen('rules:updateProgress', event => callback(event.payload as import('../types/electron').RulesUpdateProgress)),
         minimize: async () => {
             try {
                 await invoke('app_minimize')

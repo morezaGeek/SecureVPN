@@ -121,6 +121,9 @@ async function run(){
  await flush(()=>vpnListener({status:'disconnected'}));await flush(()=>vpnListener({status:'connected',profile:fixtures[2]}));
  await flush(()=>latencyPending.shift()!({success:true,latency:997}));assert.ok(!text(tree.toJSON()).includes('997ms'))
  await flush(()=>latencyPending.shift()!({success:true,latency:88}));assert.ok(text(tree.toJSON()).includes('88ms'))
+ const latencyModeSelect = tree.root.findByProps({className:'form-input form-select latency-mode-select'})
+ assert.equal(latencyModeSelect.props.value,'5s','Live ping defaults to automatic 5-second polling')
+ assert.equal(button(tree,'Test').props.disabled,false,'Manual Test button remains usable while on 5s auto ping')
  const liveStats={uploadSpeed:8192,downloadSpeed:65536,totalUploaded:3000000,totalDownloaded:8000000,connectedTime:125000,privateIp:'172.19.0.1',publicIp:'1.2.3.4',mtu:1400};
  await flush(()=>vpnListener({status:'connected',profile:fixtures[2],stats:liveStats}));
  const liveHomeText=text(tree.toJSON());
@@ -307,6 +310,48 @@ async function run(){
  assert.ok(afterCoreUpdate.includes('1.14.10-lx.59'));
  assert.equal(app.root.findAllByProps({ 'aria-label': 'Core update available' }).length, 0, 'Core update badge clears once installed');
  await flush(() => app.unmount());
- console.log('PASS: ping workflows, persistence, bypass save deduplication/serialization/focus, sidebar update, synced sidebar quick-connect, and core updates')
+ // Iran Routing Rules panel: renders once, detects upstream update, downloads with progress, and installs cleanly.
+ let rulesCheckCalls = 0, rulesInstallCalls = 0;
+ let rulesProgressCb: ((p: any) => void) | null = null;
+ let rulesInstallPending: ((res: any) => void)[] = [];
+ (api as any).getRulesStatus = async () => ({
+  currentVersion: '202612231152', currentUpdatedAt: '2026-12-23T11:52:29Z',
+  latestVersion: null, latestUpdatedAt: null, updateAvailable: false,
+  rulesCount: 12, source: 'chocolate4u/Iran-sing-box-rules', usingUpdatedRules: false, error: null, checkedAt: Date.now()
+ });
+ (api as any).checkRulesUpdates = async () => {
+  rulesCheckCalls++;
+  return {
+   currentVersion: '202612231152', currentUpdatedAt: '2026-12-23T11:52:29Z',
+   latestVersion: '202612240900', latestUpdatedAt: '2026-12-24T09:00:00Z', updateAvailable: true,
+   rulesCount: 12, source: 'chocolate4u/Iran-sing-box-rules', usingUpdatedRules: false, error: null, checkedAt: Date.now()
+  };
+ };
+ (api as any).onRulesUpdateProgress = async (cb: any) => { rulesProgressCb = cb; return () => { rulesProgressCb = null; }; };
+ (api as any).installRulesUpdate = () => {
+  rulesInstallCalls++;
+  return new Promise(resolve => rulesInstallPending.push(resolve));
+ };
+ await flush(() => { app = create(<App />); });
+ await flush(() => button(app, 'Settings').props.onClick());
+ assert.equal(app.root.findAllByProps({ 'aria-label': 'Iran Routing Rules' }).length, 1, 'Iran Routing Rules panel must render exactly once');
+ const orderedSettingsText = text(app.toJSON());
+ assert.ok(
+  orderedSettingsText.indexOf('Bypass Iranian Websites') >= 0 &&
+  orderedSettingsText.indexOf('TCP No Delay') > orderedSettingsText.indexOf('Bypass Iranian Websites'),
+  'Iran bypass settings must appear before TCP No Delay'
+ );
+ assert.ok(rulesCheckCalls >= 1, 'Iran rules auto-check runs on startup');
+ assert.ok(text(app.toJSON()).includes('Update to 202612240900'));
+ await act(() => { button(app, 'Update to 202612240900').props.onClick(); });
+ assert.equal(rulesInstallCalls, 1);
+ await flush(() => rulesProgressCb?.({ completed: 6, total: 12, currentFile: 'geosite-category-gov-ir.srs', phase: 'downloading' }));
+ assert.ok(text(app.toJSON()).includes('Downloading 6/12'));
+ await flush(() => rulesInstallPending.shift()!({ version: '202612240900', updatedAt: '2026-12-24T09:00:00Z', fileCount: 12, totalBytes: 245760 }));
+ const afterRulesUpdate = text(app.toJSON());
+ assert.ok(afterRulesUpdate.includes('Iran routing rules updated to 202612240900'));
+ assert.ok(afterRulesUpdate.includes('202612240900'));
+ await flush(() => app.unmount());
+ console.log('PASS: ping workflows, persistence, bypass save deduplication/serialization/focus, sidebar update, synced sidebar quick-connect, core updates, and Iran routing rules')
 }
 run().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1)})

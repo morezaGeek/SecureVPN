@@ -4,6 +4,7 @@ import { useTheme } from '../context/ThemeContext'
 import { Sun, Moon, Bell, Shield, Globe, Network, Check, Save, Cpu } from 'lucide-react'
 import UpdateButton from '../components/UpdateButton'
 import CoreUpdatesPanel from '../components/CoreUpdatesPanel'
+import IranRulesPanel from '../components/IranRulesPanel'
 import TunnelDnsSettings from '../components/TunnelDnsSettings'
 import { useUpdates } from '../context/UpdateContext'
 import packageJson from '../../package.json'
@@ -201,6 +202,35 @@ export default function SettingsScreen() {
 
                 <CoreUpdatesPanel />
 
+                {/* Combined Iran & Private IP Bypass Switch */}
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <span className="settings-label-text" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Shield size={18} />
+                            Bypass Iranian Websites & Local LAN (Split Tunneling)
+                        </span>
+                        <span className="settings-label-description">
+                            Route Iranian government, banking &amp; payment portals, Iran-hosted IPs/CDNs, and private LAN networks (10.x, 192.168.x) directly while keeping foreign-hosted .ir domains on VPN
+                        </span>
+                    </div>
+                    <label className="toggle">
+                        <input
+                            type="checkbox"
+                            checked={settings.bypassIranRoutes || false}
+                            onChange={e => {
+                                const val = e.target.checked
+                                updateSettings({
+                                    bypassIranRoutes: val,
+                                    bypassPrivateIps: val
+                                })
+                            }}
+                        />
+                        <span className="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <IranRulesPanel />
+
                 <div className="settings-row">
                     <div className="settings-label">
                         <span className="settings-label-text">TCP No Delay</span>
@@ -297,38 +327,12 @@ export default function SettingsScreen() {
 
             <TunnelDnsSettings />
 
-            {/* Bypass Rules (Direct Routing) */}
+            {/* Custom Bypass Lists (Direct Routing) */}
             <div className="settings-section">
                 <h3 className="settings-section-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <Shield size={18} />
-                    Bypass & Split Tunneling
+                    Custom Bypass Rules
                 </h3>
-
-                {/* Combined Iran & Private IP Bypass Switch */}
-                <div className="settings-row">
-                    <div className="settings-label">
-                        <span className="settings-label-text">
-                            Bypass Iranian Websites & Local LAN (Split Tunneling)
-                        </span>
-                        <span className="settings-label-description">
-                            Route Iranian websites (.ir), domestic IP ranges, and private LAN networks (10.x, 192.168.x) directly without passing through the VPN
-                        </span>
-                    </div>
-                    <label className="toggle">
-                        <input
-                            type="checkbox"
-                            checked={settings.bypassIranRoutes || false}
-                            onChange={e => {
-                                const val = e.target.checked
-                                updateSettings({
-                                    bypassIranRoutes: val,
-                                    bypassPrivateIps: val
-                                })
-                            }}
-                        />
-                        <span className="toggle-slider"></span>
-                    </label>
-                </div>
 
                 {/* Custom Domains Bypass List */}
                 <div style={{ marginTop: 'var(--spacing-lg)', background: 'var(--bg-card)', padding: '16px', borderRadius: '12px', border: '1px solid var(--border-color)' }}>

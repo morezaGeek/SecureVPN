@@ -2414,8 +2414,12 @@ dialog.oc-group-dialog::backdrop {
 }
 
 .mode-switcher-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.42;
   cursor: not-allowed;
+}
+
+.mode-switcher-btn.active:disabled {
+  opacity: 0.92;
 }
 
 .mode-switcher-btn.active.vpn-active {

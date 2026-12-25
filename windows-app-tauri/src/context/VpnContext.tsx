@@ -806,17 +806,21 @@ export function VpnProvider({ children }: VpnProviderProps) {
 
     const updateSettings = useCallback(async (newSettings: Partial<AppSettings>): Promise<boolean> => {
         const previous = settingsRef.current
-        const changed = (Object.keys(newSettings) as (keyof AppSettings)[])
-            .filter(key => JSON.stringify(previous[key]) !== JSON.stringify(newSettings[key]))
-        // A blur followed by Save, or window focus changes, must not restart VPN.
-        if (!changed.length) return applyingRouting.current || true
-        const merged = { ...previous, ...newSettings }
+        const isModeLocked = connectionStateRef.current !== 'disconnected' && connectionStateRef.current !== 'error'
+        const sanitizedSettings: Partial<AppSettings> = isModeLocked && 'connectionMode' in newSettings
+            ? { ...newSettings, connectionMode: previous.connectionMode }
+            : newSettings
+        const changed = (Object.keys(sanitizedSettings) as (keyof AppSettings)[])
+            .filter(key => JSON.stringify(previous[key]) !== JSON.stringify(sanitizedSettings[key]))
+        // A blur followed by Save, window focus changes, or locked mode switches must not restart VPN.
+        if (!changed.length) return isModeLocked && 'connectionMode' in newSettings && newSettings.connectionMode !== previous.connectionMode
+            ? false
+            : (applyingRouting.current || true)
+        const merged = { ...previous, ...sanitizedSettings }
         settingsRef.current = merged
         setSettings(merged)
-        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'blockAds', 'blockMalware', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore', 'connectionMode']
+        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'blockAds', 'blockMalware', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore']
         if (!changed.some(key => routingKeys.includes(key)) || connectionStateRef.current !== 'connected' || !window.electronAPI) return true
-        const onlyModeChanged = changed.length === 1 && changed[0] === 'connectionMode'
-        if (onlyModeChanged && currentProfileRef.current?.protocol === 'openconnect') return true
         pendingRouting.current = merged
         if (applyingRouting.current) return applyingRouting.current
         const apply = (async () => {
@@ -845,14 +849,11 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     connectionMode: snapshot.connectionMode || 'vpn',
                     singboxConfig: profile.singboxConfig ? { ...profile.singboxConfig, ...routing, mtu: snapshot.mtuSize, tunStack: snapshot.tunStack } : undefined }
                 try {
-                    const modeChanged = changed.includes('connectionMode')
                     addLog({
                         profileId: profile.id,
                         profileName: profile.name,
                         level: 'info',
-                        message: modeChanged
-                            ? `Switching connection mode to ${snapshot.connectionMode === 'proxy' ? 'System Proxy' : 'VPN (TUN)'}...`
-                            : 'Applying updated bypass rules...'
+                        message: 'Applying updated bypass rules...'
                     })
                     const result = await window.electronAPI!.connect(enriched)
                     if (!result.success) throw new Error(result.error || 'Could not apply routing settings')
@@ -860,9 +861,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                         profileId: profile.id,
                         profileName: profile.name,
                         level: 'success',
-                        message: modeChanged
-                            ? `Switched to ${snapshot.connectionMode === 'proxy' ? 'System Proxy (127.0.0.1:2080)' : 'VPN (TUN)'} mode`
-                            : 'Bypass settings applied to active connection'
+                        message: 'Bypass settings applied to active connection'
                     })
                 } catch (error) {
                     succeeded = false

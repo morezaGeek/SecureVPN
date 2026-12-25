@@ -9,28 +9,36 @@ interface ConnectionModeSwitcherProps {
 export default function ConnectionModeSwitcher({ compact = false }: ConnectionModeSwitcherProps) {
     const { settings, updateSettings, connectionState, currentProfile } = useVpn()
     const mode: ConnectionMode = settings.connectionMode === 'proxy' ? 'proxy' : 'vpn'
-    const isBusy = connectionState === 'connecting' || connectionState === 'disconnecting'
+    const isLocked = connectionState !== 'disconnected' && connectionState !== 'error'
     const isOpenConnect = currentProfile?.protocol === 'openconnect'
 
     const selectMode = (next: ConnectionMode) => {
-        if (isBusy || next === mode) return
+        if (isLocked || next === mode) return
         void updateSettings({ connectionMode: next })
     }
+
+    const vpnTitle = isLocked
+        ? 'Disconnect first to switch between VPN and Proxy mode'
+        : 'Full system VPN tunnel (WinTun adapter)'
+    const proxyTitle = isLocked
+        ? 'Disconnect first to switch between VPN and Proxy mode'
+        : 'Windows System Proxy (127.0.0.1:2080) — auto-restores original Windows proxy on disconnect or exit'
 
     return (
         <div className={compact ? 'mode-switcher-wrap compact' : 'mode-switcher-wrap'}>
             <div
-                className={compact ? 'mode-switcher mode-switcher-compact' : 'mode-switcher'}
+                className={`${compact ? 'mode-switcher mode-switcher-compact' : 'mode-switcher'}${isLocked ? ' locked' : ''}`}
                 role="group"
                 aria-label="Connection mode"
+                aria-disabled={isLocked}
             >
                 <button
                     type="button"
                     className={`mode-switcher-btn${mode === 'vpn' ? ' active vpn-active' : ''}`}
                     onClick={() => selectMode('vpn')}
-                    disabled={isBusy}
+                    disabled={isLocked}
                     aria-pressed={mode === 'vpn'}
-                    title="Full system VPN tunnel (WinTun adapter)"
+                    title={vpnTitle}
                 >
                     <Shield size={compact ? 13 : 14} aria-hidden="true" />
                     <span>VPN</span>
@@ -39,15 +47,20 @@ export default function ConnectionModeSwitcher({ compact = false }: ConnectionMo
                     type="button"
                     className={`mode-switcher-btn${mode === 'proxy' ? ' active proxy-active' : ''}`}
                     onClick={() => selectMode('proxy')}
-                    disabled={isBusy}
+                    disabled={isLocked}
                     aria-pressed={mode === 'proxy'}
-                    title="Windows System Proxy (127.0.0.1:2080) — auto-restores original Windows proxy on disconnect or exit"
+                    title={proxyTitle}
                 >
                     <Globe size={compact ? 13 : 14} aria-hidden="true" />
                     <span>Proxy</span>
                 </button>
             </div>
-            {!compact && mode === 'proxy' && isOpenConnect && (
+            {!compact && connectionState === 'connected' && (
+                <p className="mode-switcher-hint" role="note">
+                    Disconnect to switch between VPN and Proxy mode.
+                </p>
+            )}
+            {!compact && connectionState !== 'connected' && mode === 'proxy' && isOpenConnect && (
                 <p className="mode-switcher-hint" role="note">
                     OpenConnect profiles always use VPN (TUN) mode.
                 </p>

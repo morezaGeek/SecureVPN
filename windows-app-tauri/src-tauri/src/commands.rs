@@ -611,6 +611,8 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
 
 #[tauri::command]
 pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    // Advance session ID first so process-exit monitors never race with intentional teardown.
+    state.session.fetch_add(1, Ordering::SeqCst);
     clear_app_system_proxy();
 
     let mut s = state.vpn_state.lock().await;
@@ -635,7 +637,6 @@ pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Resul
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     }
 
-    state.session.fetch_add(1, Ordering::SeqCst);
     state.is_running.store(false, Ordering::SeqCst);
     state.ipv6_block.lock().await.take();
     s.status = "disconnected".into();

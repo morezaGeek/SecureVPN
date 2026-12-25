@@ -318,11 +318,12 @@ proxy-groups:
  await flush(() => button(app, 'Connection').props.onClick());
  assert.equal(modeButtons('Proxy').length, 2, 'Both sidebar and HomeScreen render synced mode switcher');
  assert.ok(modeButtons('Proxy').every((b: any) => b.props['aria-pressed'] === true), 'HomeScreen switcher stays synced with sidebar');
- // Switching from Proxy back to VPN while connected re-applies live with connectionMode=vpn.
+ // Mode switching MUST be locked while connected — only allowed after disconnecting.
+ assert.ok(modeButtons('VPN').every((b: any) => b.props.disabled === true), 'VPN buttons are disabled while connected');
+ assert.ok(modeButtons('Proxy').every((b: any) => b.props.disabled === true), 'Proxy buttons are disabled while connected');
  await flush(() => modeButtons('VPN')[1].props.onClick());
- assert.equal(sidebarConnectCalls, 2);
- assert.equal(connectedPayloads[1].connectionMode, 'vpn', 'Switching to VPN while connected sends connectionMode=vpn');
- assert.ok(modeButtons('VPN').every((b: any) => b.props['aria-pressed'] === true));
+ assert.equal(sidebarConnectCalls, 1, 'Clicking mode button while connected must not switch or reconnect');
+ assert.equal(JSON.parse(storage.get('vpn-settings')!).connectionMode, 'proxy', 'Mode remains locked to proxy while connected');
  const homeBtn = () => app.root.findAllByType('button').find((b: any) => b.props.className?.includes('connection-button'))!;
  assert.ok(homeBtn().props.className.includes('connect-slider'), 'Home connect button uses sliding pill toggle');
  assert.ok(homeBtn().props.className.includes('connected'));
@@ -334,6 +335,11 @@ proxy-groups:
  assert.equal(sidebarBtn().props['aria-pressed'], false);
  assert.ok(sidebarBtn().props.className.includes('disconnected'));
  assert.equal(app.root.findAll((n: any) => n.props?.className === 'connect-sparkle').length, 0, 'Comet sparkles clear when disconnected');
+ // Once disconnected, switching back to VPN is enabled again.
+ assert.ok(modeButtons('VPN').every((b: any) => b.props.disabled === false), 'Mode switcher unlocks once disconnected');
+ await flush(() => modeButtons('VPN')[1].props.onClick());
+ assert.ok(modeButtons('VPN').every((b: any) => b.props['aria-pressed'] === true), 'Switching back to VPN works when disconnected');
+ assert.equal(JSON.parse(storage.get('vpn-settings')!).connectionMode, 'vpn');
  await flush(() => app.unmount());
  // Smart country parser + emoji stripping + circular flag rendering.
  assert.equal(detectCountryCode('🇩🇪 DE2'), 'DE');

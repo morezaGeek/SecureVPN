@@ -1,4 +1,8 @@
-## آخرین انتشار Windows 2.0.52 و Android 1.1.23 (GitHub + Play Internal)، 2026-12-24
+## آخرین انتشار Windows 2.0.53، 2026-12-25
+
+- **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `d893513977fc7782497a24526e8f64d528053020`، تگ `v2.0.53`. [ریلیز عمومی v2.0.53](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.53)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.53/SecureVPN-v2.0.53-Setup.exe)، `48,492,032` بایت. SHA256: `431a9baa3c25752c597574531c9e504ff7794c15a449b0a16d7e2c7163db66cf`. شامل انتخابگر هماهنگ **VPN / System Proxy (`127.0.0.1:2080`)** در سایدبار و صفحه اصلی با پشتیبان‌گیری و بازگردانی خودکار تنظیمات پروکسی ویندوز هنگام قطع یا بستن برنامه و نمایش دقیق نسخه روی دکمه آپدیت سایدبار.
+
+## انتشار پیشین Windows 2.0.52 و Android 1.1.23 (GitHub + Play Internal)، 2026-12-24
 
 - **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `9c18564`، تگ `v2.0.52`. [ریلیز عمومی v2.0.52](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.52)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.52/SecureVPN-v2.0.52-Setup.exe)، `48,465,053` بایت. SHA256: `e204e4edf35f176a97a85e1559ac748cfaa5db7f6dcbcd4a91c3fadd0f8d22be`. شامل روتینگ دقیق ۳ لایه ایران با ۱۲ فایل باینری `.srs` قابل آپدیت (`202612231152`)، پینگ خودکار ۵ ثانیه‌ای پیش‌فرض، چیدمان بالاتر تنظیمات بایپس ایران (پیش از `TCP No Delay`) و هسته‌های `sing-box 1.14.10-lx.60` و `Xray-core 26.12.22`.
 - **Android (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `75d1844238a7bea00abf047c657ccb33097532ee`، تگ `v1.1.23` (`versionCode = 28`). [ریلیز عمومی v1.1.23](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.23) شامل ۴ فایل APK هم‌تراز 16KB (`arm64-v8a`: `42,505,597` بایت، `armeabi-v7a`: `43,638,513` بایت، `x86`: `46,736,201` بایت، `x86_64`: `45,448,077` بایت) و `SHA256SUMS.txt`.

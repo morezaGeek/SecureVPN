@@ -628,6 +628,17 @@ Section WebView2
   ${EndIf}
 SectionEnd
 
+!macro StopBundledCoreProcesses
+  ; Stop any orphaned sing-box.exe, xray.exe, or openconnect.exe running from Secure VPN's
+  ; install or core-update directories before overwriting/removing files, without touching
+  ; unrelated third-party copies (such as v2rayN).
+  System::Call 'kernel32::SetEnvironmentVariableW(w "SECUREVPN_INSTDIR", w "$INSTDIR")'
+  nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$$d = ([string]$$env:SECUREVPN_INSTDIR).TrimEnd([char]92).ToLowerInvariant(); Get-CimInstance Win32_Process | Where-Object { $$_.Name -in @('sing-box.exe','xray.exe','openconnect.exe') -and $$_.ExecutablePath -and (($$d -and $$_.ExecutablePath.ToLowerInvariant().StartsWith($$d)) -or $$_.ExecutablePath.ToLowerInvariant().Contains('com.securevpn.windows') -or $$_.ExecutablePath.ToLowerInvariant().Contains('secure vpn')) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"`
+  Pop $0
+  Pop $1
+  Sleep 400
+!macroend
+
 Section Install
   SetOutPath $INSTDIR
 
@@ -636,6 +647,7 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro StopBundledCoreProcesses
 
   ; Only remove this app's data, after the user committed to installing and the
   ; old process has stopped. Update/Reinstall and silent updates never do this.
@@ -792,6 +804,7 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro StopBundledCoreProcesses
 
   ; Delete the app directory and its content from disk
   ; Copy main executable

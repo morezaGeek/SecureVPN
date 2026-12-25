@@ -7,6 +7,9 @@ mod rules_updater;
 pub mod iran_ips;
 mod openconnect;
 mod ipv6;
+mod kill_switch;
+mod ikev2;
+mod usage_history;
 mod singbox;
 mod state;
 mod updater;
@@ -38,6 +41,9 @@ pub fn run() {
         active_pids: Arc::new(Mutex::new(Vec::new())),
         tracked_pids: Arc::new(std::sync::Mutex::new(Vec::new())),
         ipv6_block: Mutex::new(None),
+        kill_switch: Mutex::new(None),
+        ikev2_active: Arc::new(AtomicBool::new(false)),
+        lan_fw_active: Arc::new(AtomicBool::new(false)),
         is_running: Arc::new(AtomicBool::new(false)),
         session: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         original_ip: Arc::new(Mutex::new(None)),
@@ -177,6 +183,10 @@ pub fn run() {
             tray_update_menu,
             open_external_url,
             fetch_original_ip,
+            list_running_apps,
+            get_local_lan_ips,
+            usage_history::usage_get_history,
+            usage_history::usage_clear_history,
             updater::app_check_update,
             updater::app_install_update,
             core_updater::core_check_updates,

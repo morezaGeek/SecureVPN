@@ -580,6 +580,26 @@ async fn build_outbound(profile: &Value, tag: &str, resolve_server: bool) -> Res
             tls_obj["insecure"] = json!(true);
         }
 
+        // Phase 3: Anti-Censorship TLS Fragment (sing-box 1.14+; TCP TLS/REALITY protocols only, never QUIC)
+        let tls_fragment = profile.get("tlsFragment").and_then(Value::as_bool)
+            .or_else(|| singbox_cfg.get("tlsFragment").and_then(Value::as_bool))
+            .unwrap_or(false);
+        if tls_fragment && protocol != "hysteria2" && protocol != "tuic" {
+            tls_obj["fragment"] = json!(true);
+            let fallback_delay = profile.get("tlsFragmentFallbackDelay").and_then(Value::as_str)
+                .or_else(|| singbox_cfg.get("tlsFragmentFallbackDelay").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("500ms");
+            tls_obj["fragment_fallback_delay"] = json!(fallback_delay);
+            let record_frag = profile.get("tlsRecordFragment").and_then(Value::as_bool)
+                .or_else(|| singbox_cfg.get("tlsRecordFragment").and_then(Value::as_bool))
+                .unwrap_or(false);
+            if record_frag {
+                tls_obj["record_fragment"] = json!(true);
+            }
+        }
+
         if let Some(raw_pin) = singbox_cfg
             .get("hysteriaPinSha256")
             .and_then(Value::as_str)
@@ -948,26 +968,153 @@ pub async fn build_singbox_config_with_rules(
     let use_fake_ip = !is_proxy_mode && profile.get("tunnelDnsFakeIp").and_then(Value::as_bool).unwrap_or(false);
     let is_xray_bridge = xray_upstream.is_some();
     let protocol = profile.get("protocol").and_then(Value::as_str).unwrap_or("vless");
-    let (raw_server_address, server_ip, outbound_opt, endpoint_opt, extra_download_target) =
-        if let Some((raw_addr, ip, socks_port, extra_dl)) = xray_upstream {
-            let socks_outbound = json!({
-                "type": "socks",
-                "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": socks_port,
-                "version": "5"
-            });
-            (raw_addr, ip, Some(socks_outbound), None, extra_dl)
-        } else if protocol == "wireguard" {
-            let (raw_addr, ip, ep) = build_wireguard_endpoint(profile, "proxy", true, prefer_ipv6).await?;
-            (raw_addr, ip, None, Some(ep), None)
-        } else {
-            let (raw_addr, ip, out) = build_singbox_outbound(profile).await?;
-            (raw_addr, ip, Some(out), None, None)
-        };
+    let auto_failover = !is_xray_bridge && profile.get("autoFailover").and_then(Value::as_bool).unwrap_or(false);
+    let mut outbounds_list: Vec<Value> = Vec::new();
+    let mut endpoints_list: Vec<Value> = Vec::new();
+    let mut server_targets: Vec<(String, String)> = Vec::new();
+    let mut ech_profiles: Vec<Value> = vec![profile.clone()];
+    let mut extra_download_target: Option<(String, String)> = None;
+
+    if let Some((raw_addr, ip, socks_port, extra_dl)) = xray_upstream {
+        outbounds_list.push(json!({
+            "type": "socks",
+            "tag": "proxy",
+            "server": "127.0.0.1",
+            "server_port": socks_port,
+            "version": "5"
+        }));
+        server_targets.push((raw_addr, ip));
+        extra_download_target = extra_dl;
+    } else {
+        let mut failover_built = false;
+        if auto_failover {
+            if let Some(candidates) = profile.get("failoverProfiles").and_then(Value::as_array) {
+                let mut deduped: Vec<Value> = Vec::new();
+                let mut seen_ids: Vec<String> = Vec::new();
+                let mut push_candidate = |cand: &Value| {
+                    let proto = cand.get("protocol").and_then(Value::as_str).unwrap_or("");
+                    if !is_singbox_protocol(proto) || deduped.len() >= 16 {
+                        return;
+                    }
+                    let key = cand.get("id").and_then(Value::as_str)
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("{}:{}:{}", proto, cand.get("serverAddress").and_then(Value::as_str).unwrap_or(""), cand.get("port").and_then(Value::as_u64).unwrap_or(443)));
+                    if !seen_ids.contains(&key) {
+                        seen_ids.push(key);
+                        deduped.push(cand.clone());
+                    }
+                };
+                push_candidate(profile);
+                for cand in candidates {
+                    push_candidate(cand);
+                }
+                if deduped.len() >= 2 {
+                    let mut node_tags: Vec<String> = Vec::new();
+                    let mut tmp_outs: Vec<Value> = Vec::new();
+                    let mut tmp_eps: Vec<Value> = Vec::new();
+                    let mut tmp_targets: Vec<(String, String)> = Vec::new();
+                    let mut tmp_ech: Vec<Value> = Vec::new();
+                    for (idx, cand) in deduped.iter().enumerate() {
+                        let tag = format!("node-{}", idx);
+                        let c_proto = cand.get("protocol").and_then(Value::as_str).unwrap_or("vless");
+                        let built = if c_proto == "wireguard" {
+                            build_wireguard_endpoint(cand, &tag, true, prefer_ipv6).await
+                                .map(|(r, ip, ep)| (r, ip, None, Some(ep)))
+                        } else {
+                            build_singbox_outbound_with_tag(cand, &tag).await
+                                .map(|(r, ip, out)| (r, ip, Some(out), None))
+                        };
+                        if let Ok((r_addr, r_ip, out_o, ep_o)) = built {
+                            if !prefer_ipv6 && r_ip.parse::<std::net::Ipv6Addr>().is_ok() {
+                                continue;
+                            }
+                            if let Some(o) = out_o { tmp_outs.push(o); }
+                            if let Some(e) = ep_o { tmp_eps.push(e); }
+                            tmp_targets.push((r_addr, r_ip));
+                            tmp_ech.push(cand.clone());
+                            node_tags.push(tag);
+                        }
+                    }
+                    if node_tags.len() >= 2 {
+                        let interval = profile.get("failoverInterval").and_then(Value::as_str)
+                            .map(str::trim).filter(|s| !s.is_empty()).unwrap_or("3m");
+                        let tolerance = profile.get("failoverTolerance").and_then(Value::as_u64)
+                            .filter(|&t| t > 0 && t <= 5000).unwrap_or(50);
+                        outbounds_list.extend(tmp_outs);
+                        outbounds_list.push(json!({
+                            "type": "urltest",
+                            "tag": "proxy",
+                            "outbounds": node_tags,
+                            "url": "https://www.gstatic.com/generate_204",
+                            "interval": interval,
+                            "tolerance": tolerance,
+                            "interrupt_exist_connections": false
+                        }));
+                        endpoints_list.extend(tmp_eps);
+                        server_targets.extend(tmp_targets);
+                        ech_profiles = tmp_ech;
+                        failover_built = true;
+                    }
+                }
+            }
+        }
+        if !failover_built {
+            if protocol == "wireguard" {
+                let (raw_addr, ip, ep) = build_wireguard_endpoint(profile, "proxy", true, prefer_ipv6).await?;
+                endpoints_list.push(ep);
+                server_targets.push((raw_addr, ip));
+            } else {
+                let (raw_addr, ip, out) = build_singbox_outbound(profile).await?;
+                outbounds_list.push(out);
+                server_targets.push((raw_addr, ip));
+            }
+        }
+
+        // Phase 3: Proxy Chaining / WARP Relay (`detour: "chain-entry"`)
+        if let Some(chain_raw) = profile.get("chainEntryProfile").filter(|v| v.is_object()) {
+            let chain_proto = chain_raw.get("protocol").and_then(Value::as_str).unwrap_or("");
+            let same_id = profile.get("id").and_then(Value::as_str).is_some()
+                && profile.get("id") == chain_raw.get("id");
+            if is_singbox_protocol(chain_proto) && !same_id {
+                let mut chain_profile = chain_raw.clone();
+                if let Some(obj) = chain_profile.as_object_mut() {
+                    // Apply TLS fragment settings to the outer entry hop leaving the local ISP
+                    for key in ["tlsFragment", "tlsFragmentFallbackDelay", "tlsRecordFragment"] {
+                        if let Some(val) = profile.get(key) {
+                            obj.insert(key.to_string(), val.clone());
+                        }
+                    }
+                }
+                let built_chain = if chain_proto == "wireguard" {
+                    build_wireguard_endpoint(&chain_profile, "chain-entry", true, prefer_ipv6).await
+                        .map(|(r, ip, ep)| (r, ip, None, Some(ep)))
+                } else {
+                    build_singbox_outbound_with_tag(&chain_profile, "chain-entry").await
+                        .map(|(r, ip, out)| (r, ip, Some(out), None))
+                }?;
+                let (c_raw, c_ip, c_out, c_ep) = built_chain;
+                // Attach `detour: "chain-entry"` to all exit outbounds/endpoints (not urltest/direct/block)
+                for item in &mut outbounds_list {
+                    let t = item.get("type").and_then(Value::as_str).unwrap_or("");
+                    if !matches!(t, "urltest" | "selector" | "direct" | "block") {
+                        item["detour"] = json!("chain-entry");
+                    }
+                }
+                for ep in &mut endpoints_list {
+                    ep["detour"] = json!("chain-entry");
+                }
+                if let Some(o) = c_out { outbounds_list.push(o); }
+                if let Some(e) = c_ep { endpoints_list.push(e); }
+                server_targets.push((c_raw, c_ip));
+                ech_profiles.push(chain_profile);
+            }
+        }
+    }
     if !prefer_ipv6 {
-        if server_ip.parse::<std::net::Ipv6Addr>().is_ok() {
-            return Err("Enable Prefer IPv6 to use this VPN server address".into());
+        for (_, ref ip) in &server_targets {
+            if ip.parse::<std::net::Ipv6Addr>().is_ok() {
+                return Err("Enable Prefer IPv6 to use this VPN server address".into());
+            }
         }
         if proxy_dns["server"].as_str().is_some_and(|host| host.contains(':')) {
             return Err("Enable Prefer IPv6 to use this DNS resolver address".into());
@@ -989,6 +1136,55 @@ pub async fn build_singbox_config_with_rules(
     let block_malware = profile.get("blockMalware").and_then(|v| v.as_bool())
         .or_else(|| singbox_cfg.get("blockMalware").and_then(|v| v.as_bool()))
         .unwrap_or(false);
+
+    let allow_lan = profile.get("allowLan").and_then(Value::as_bool)
+        .or_else(|| singbox_cfg.get("allowLan").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let lan_proxy_port: u16 = profile.get("lanProxyPort").and_then(Value::as_u64)
+        .or_else(|| singbox_cfg.get("lanProxyPort").and_then(Value::as_u64))
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p >= 1024 && p != crate::system_proxy::APP_PROXY_PORT && p != 9090)
+        .unwrap_or(10808);
+
+    let raw_split_mode = profile.get("splitTunnelMode").and_then(Value::as_str)
+        .or_else(|| singbox_cfg.get("splitTunnelMode").and_then(Value::as_str))
+        .unwrap_or("off")
+        .trim()
+        .to_ascii_lowercase();
+    let mut split_process_names: Vec<String> = Vec::new();
+    let mut split_process_paths: Vec<String> = Vec::new();
+    if !is_proxy_mode && matches!(raw_split_mode.as_str(), "exclude" | "include") {
+        let apps_val = profile.get("splitTunnelApps")
+            .or_else(|| singbox_cfg.get("splitTunnelApps"));
+        if let Some(arr) = apps_val.and_then(Value::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let clean = s.trim();
+                    if clean.is_empty() { continue; }
+                    if clean.contains('\\') || clean.contains('/') {
+                        if !split_process_paths.iter().any(|p| p.eq_ignore_ascii_case(clean)) {
+                            split_process_paths.push(clean.to_string());
+                        }
+                    } else {
+                        let exe = if clean.to_ascii_lowercase().ends_with(".exe") {
+                            clean.to_string()
+                        } else {
+                            format!("{clean}.exe")
+                        };
+                        if !split_process_names.iter().any(|n| n.eq_ignore_ascii_case(&exe)) {
+                            split_process_names.push(exe);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let has_split_apps = !split_process_names.is_empty() || !split_process_paths.is_empty();
+    let effective_split_mode = if !is_proxy_mode && has_split_apps {
+        raw_split_mode.as_str()
+    } else {
+        "off"
+    };
 
     let mut custom_domains: Vec<String> = Vec::new();
     let mut custom_domain_suffixes: Vec<String> = Vec::new();
@@ -1058,12 +1254,19 @@ pub async fn build_singbox_config_with_rules(
         }
     }
 
-    let mut dns_rules = vec![
-        json!({
-            "domain": [raw_server_address],
+    let server_domains: Vec<String> = server_targets
+        .iter()
+        .map(|(raw, _)| raw.clone())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut dns_rules = if server_domains.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({
+            "domain": server_domains,
             "server": "direct-dns"
-        })
-    ];
+        })]
+    };
     if let Some((ref dl_host, _)) = extra_download_target {
         dns_rules.push(json!({
             "domain": [dl_host],
@@ -1170,8 +1373,12 @@ pub async fn build_singbox_config_with_rules(
     for ip in &custom_ips {
         route_exclude_addresses.push(json!(ip));
     }
-    if let Some(cidr) = server_cidr(&server_ip) {
-        route_exclude_addresses.push(json!(cidr));
+    for (_, ref ip) in &server_targets {
+        if let Some(cidr) = server_cidr(ip) {
+            if !route_exclude_addresses.iter().any(|v| v == &cidr) {
+                route_exclude_addresses.push(json!(cidr));
+            }
+        }
     }
     if is_xray_bridge {
         if !route_exclude_addresses.iter().any(|v| v == "127.0.0.0/8" || v == "127.0.0.1/32") {
@@ -1205,7 +1412,9 @@ pub async fn build_singbox_config_with_rules(
             route_rules.extend(server_direct_rules(dl_host, dl_ip));
         }
     }
-    route_rules.extend(server_direct_rules(&raw_server_address, &server_ip));
+    for (ref r_addr, ref r_ip) in &server_targets {
+        route_rules.extend(server_direct_rules(r_addr, r_ip));
+    }
 
     if !custom_domains.is_empty() {
         route_rules.push(json!({
@@ -1301,11 +1510,51 @@ pub async fn build_singbox_config_with_rules(
     }
 
     route_rules.push(json!({ "clash_mode": "Direct", "outbound": "direct" }));
+
+    // Phase 4: Per-App Split Tunneling (Windows process_name / process_path)
+    if effective_split_mode == "exclude" {
+        if !split_process_names.is_empty() {
+            route_rules.push(json!({
+                "process_name": split_process_names,
+                "outbound": "direct"
+            }));
+        }
+        if !split_process_paths.is_empty() {
+            route_rules.push(json!({
+                "process_path": split_process_paths,
+                "outbound": "direct"
+            }));
+        }
+    } else if effective_split_mode == "include" {
+        // Keep local mixed-in (and lan-in if Allow LAN is on) routed through the VPN so
+        // live ping, public IP detection, and LAN sharing continue working in Include-only mode.
+        let mut proxy_inbounds = vec!["mixed-in"];
+        if allow_lan {
+            proxy_inbounds.push("lan-in");
+        }
+        route_rules.push(json!({
+            "inbound": proxy_inbounds,
+            "outbound": "proxy"
+        }));
+        if !split_process_names.is_empty() {
+            route_rules.push(json!({
+                "process_name": split_process_names,
+                "outbound": "proxy"
+            }));
+        }
+        if !split_process_paths.is_empty() {
+            route_rules.push(json!({
+                "process_path": split_process_paths,
+                "outbound": "proxy"
+            }));
+        }
+    }
+
     let mut tun_addresses = vec!["172.19.0.1/30"];
     if prefer_ipv6 {
         tun_addresses.push(TUN_IPV6_ADDRESS);
     }
-    if !is_proxy_mode {
+    if !is_proxy_mode && effective_split_mode != "include" {
         route_rules.push(json!({ "ip_cidr": ["198.18.0.0/15"], "outbound": "proxy" }));
     }
 
@@ -1339,11 +1588,11 @@ pub async fn build_singbox_config_with_rules(
         "listen_port": crate::system_proxy::APP_PROXY_PORT
     });
 
-    let inbounds = if is_proxy_mode {
-        json!([mixed_inbound])
+    let mut inbounds_vec: Vec<Value> = if is_proxy_mode {
+        vec![mixed_inbound]
     } else {
-        json!([
-            {
+        vec![
+            json!({
                 "type": "tun",
                 "tag": "tun-in",
                 "interface_name": "SecureVPN-SB",
@@ -1354,15 +1603,21 @@ pub async fn build_singbox_config_with_rules(
                 "stack": "system",
                 "endpoint_independent_nat": true,
                 "route_exclude_address": route_exclude_addresses
-            },
+            }),
             mixed_inbound
-        ])
+        ]
     };
-
-    let mut outbounds_list = Vec::new();
-    if let Some(out) = outbound_opt {
-        outbounds_list.push(out);
+    if allow_lan {
+        inbounds_vec.push(json!({
+            "type": "mixed",
+            "tag": "lan-in",
+            "listen": "0.0.0.0",
+            "listen_port": lan_proxy_port
+        }));
     }
+    let inbounds = Value::Array(inbounds_vec);
+    let route_final = if effective_split_mode == "include" { "direct" } else { "proxy" };
+
     outbounds_list.push(json!({ "type": "direct", "tag": "direct" }));
     outbounds_list.push(json!({ "type": "block", "tag": "block" }));
 
@@ -1397,7 +1652,7 @@ pub async fn build_singbox_config_with_rules(
             "default_domain_resolver": "direct-dns",
             "rule_set": rule_sets,
             "rules": route_rules,
-            "final": "proxy"
+            "final": route_final
         },
         "experimental": {
             "clash_api": {
@@ -1409,12 +1664,12 @@ pub async fn build_singbox_config_with_rules(
             }
         }
     });
-    if let Some(ep) = endpoint_opt {
-        full_config["endpoints"] = json!([ep]);
+    if !endpoints_list.is_empty() {
+        full_config["endpoints"] = json!(endpoints_list);
     }
 
     if !is_xray_bridge {
-        configure_ech_dns(&mut full_config, std::slice::from_ref(profile))?;
+        configure_ech_dns(&mut full_config, &ech_profiles)?;
     }
     if !prefer_ipv6 {
         full_config["dns"]["rules"].as_array_mut().unwrap().insert(0,
@@ -2283,5 +2538,189 @@ mod tests {
             assert!(check.status.success(), "sing-box batch check failed: {}", String::from_utf8_lossy(&check.stderr));
         }
         let _ = std::fs::remove_file(&batch_path);
+    }
+
+    #[tokio::test]
+    async fn phase2_urltest_failover_validates_with_bundled_singbox() {
+        let bundled_core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/singbox/sing-box.exe");
+        let n1 = json!({
+            "id": "node-vless",
+            "protocol": "vless",
+            "serverAddress": "192.0.2.50",
+            "port": 443,
+            "singboxConfig": {
+                "uuid": "00000000-0000-4000-8000-000000000050",
+                "transport": "tcp",
+                "security": "tls",
+                "sni": "a.example.com"
+            }
+        });
+        let n2 = json!({
+            "id": "node-tuic",
+            "protocol": "tuic",
+            "serverAddress": "192.0.2.51",
+            "port": 8443,
+            "singboxConfig": {
+                "uuid": "00000000-0000-4000-8000-000000000051",
+                "tuicPassword": "pw",
+                "congestionControl": "bbr",
+                "udpRelayMode": "native",
+                "sni": "b.example.com"
+            }
+        });
+        let n3 = json!({
+            "id": "node-wg",
+            "protocol": "wireguard",
+            "serverAddress": "192.0.2.52",
+            "port": 2408,
+            "singboxConfig": {
+                "wgPrivateKey": "gA8Q2sL9zT4nV7bC1xE6rM0wK5jH3pF8yD2uN4vB9mQ=",
+                "wgPublicKey": "bF3kM9pW2xL7vN4qT8rH1cJ5yD6sA0eG3uZ8wB2nK4Y=",
+                "wgAddress": ["172.16.0.2/32"],
+                "wgReserved": [1, 2, 3],
+                "wgMtu": 1280
+            }
+        });
+        let mut primary = n1.clone();
+        primary["autoFailover"] = json!(true);
+        primary["failoverProfiles"] = json!([n1, n2, n3]);
+
+        let config_path = std::env::temp_dir().join(format!("securevpn-p2-urltest-{}.json", std::process::id()));
+        build_singbox_config(&primary, &config_path).await.unwrap();
+        if bundled_core.is_file() {
+            let check = Command::new(&bundled_core).args(["check", "-c"]).arg(&config_path).output().await.unwrap();
+            assert!(check.status.success(), "sing-box urltest check failed: {}", String::from_utf8_lossy(&check.stderr));
+        }
+        let cfg: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+        let outs = cfg["outbounds"].as_array().unwrap();
+        let urltest = outs.iter().find(|o| o["type"] == "urltest" && o["tag"] == "proxy").unwrap();
+        assert_eq!(urltest["outbounds"], json!(["node-0", "node-1", "node-2"]));
+        assert_eq!(urltest["interrupt_exist_connections"], false);
+        assert_eq!(cfg["endpoints"][0]["tag"], "node-2");
+        let excludes = cfg["inbounds"][0]["route_exclude_address"].as_array().unwrap();
+        assert!(excludes.contains(&json!("192.0.2.50/32")));
+        assert!(excludes.contains(&json!("192.0.2.51/32")));
+        assert!(excludes.contains(&json!("192.0.2.52/32")));
+        let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[tokio::test]
+    async fn phase3_tls_fragment_and_proxy_chaining_validate_with_bundled_singbox() {
+        let bundled_core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/singbox/sing-box.exe");
+        let entry_vless = json!({
+            "id": "entry-vless",
+            "protocol": "vless",
+            "serverAddress": "192.0.2.60",
+            "port": 443,
+            "singboxConfig": {
+                "uuid": "00000000-0000-4000-8000-000000000060",
+                "transport": "ws",
+                "path": "/ws",
+                "security": "tls",
+                "sni": "entry.example.com"
+            }
+        });
+        let exit_warp = json!({
+            "id": "exit-warp",
+            "protocol": "wireguard",
+            "serverAddress": "162.159.192.1",
+            "port": 2408,
+            "tlsFragment": true,
+            "tlsFragmentFallbackDelay": "500ms",
+            "tlsRecordFragment": true,
+            "chainEntryProfile": entry_vless,
+            "singboxConfig": {
+                "wgPrivateKey": "gA8Q2sL9zT4nV7bC1xE6rM0wK5jH3pF8yD2uN4vB9mQ=",
+                "wgPublicKey": "bF3kM9pW2xL7vN4qT8rH1cJ5yD6sA0eG3uZ8wB2nK4Y=",
+                "wgAddress": ["172.16.0.2/32"],
+                "wgReserved": [5, 6, 7],
+                "wgMtu": 1280
+            }
+        });
+
+        let config_path = std::env::temp_dir().join(format!("securevpn-p3-chain-{}.json", std::process::id()));
+        build_singbox_config(&exit_warp, &config_path).await.unwrap();
+        if bundled_core.is_file() {
+            let check = Command::new(&bundled_core).args(["check", "-c"]).arg(&config_path).output().await.unwrap();
+            assert!(check.status.success(), "sing-box phase3 check failed: {}", String::from_utf8_lossy(&check.stderr));
+        }
+        let cfg: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+        assert_eq!(cfg["endpoints"][0]["tag"], "proxy");
+        assert_eq!(cfg["endpoints"][0]["detour"], "chain-entry");
+        let entry = cfg["outbounds"].as_array().unwrap().iter().find(|o| o["tag"] == "chain-entry").unwrap();
+        assert_eq!(entry["tls"]["fragment"], true);
+        assert_eq!(entry["tls"]["fragment_fallback_delay"], "500ms");
+        assert_eq!(entry["tls"]["record_fragment"], true);
+        let excludes = cfg["inbounds"][0]["route_exclude_address"].as_array().unwrap();
+        assert!(excludes.contains(&json!("192.0.2.60/32")));
+        let _ = std::fs::remove_file(&config_path);
+    }
+
+    #[tokio::test]
+    async fn phase4_split_tunnel_and_allow_lan_validate_with_bundled_singbox() {
+        let bundled_core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/singbox/sing-box.exe");
+
+        // 1. Exclude mode + Allow LAN
+        let exclude_profile = json!({
+            "id": "p4-exclude",
+            "protocol": "vless",
+            "serverAddress": "192.0.2.70",
+            "port": 443,
+            "allowLan": true,
+            "lanProxyPort": 10809,
+            "splitTunnelMode": "exclude",
+            "splitTunnelApps": ["chrome.exe", "C:\\Games\\valorant.exe"],
+            "singboxConfig": {
+                "uuid": "00000000-0000-4000-8000-000000000070",
+                "transport": "tcp",
+                "security": "tls",
+                "sni": "p4.example.com"
+            }
+        });
+        let p_excl = std::env::temp_dir().join(format!("securevpn-p4-excl-{}.json", std::process::id()));
+        build_singbox_config(&exclude_profile, &p_excl).await.unwrap();
+        if bundled_core.is_file() {
+            let check = Command::new(&bundled_core).args(["check", "-c"]).arg(&p_excl).output().await.unwrap();
+            assert!(check.status.success(), "sing-box p4 exclude check failed: {}", String::from_utf8_lossy(&check.stderr));
+        }
+        let cfg_e: Value = serde_json::from_slice(&std::fs::read(&p_excl).unwrap()).unwrap();
+        assert_eq!(cfg_e["route"]["final"], "proxy");
+        let lan_in = cfg_e["inbounds"].as_array().unwrap().iter().find(|i| i["tag"] == "lan-in").unwrap();
+        assert_eq!(lan_in["listen"], "0.0.0.0");
+        assert_eq!(lan_in["listen_port"], 10809);
+        let rules_e = cfg_e["route"]["rules"].as_array().unwrap();
+        assert!(rules_e.iter().any(|r| r["process_name"] == json!(["chrome.exe"]) && r["outbound"] == "direct"));
+        assert!(rules_e.iter().any(|r| r["process_path"] == json!(["C:\\Games\\valorant.exe"]) && r["outbound"] == "direct"));
+        let _ = std::fs::remove_file(&p_excl);
+
+        // 2. Include-only mode + Allow LAN
+        let include_profile = json!({
+            "id": "p4-include",
+            "protocol": "vless",
+            "serverAddress": "192.0.2.71",
+            "port": 443,
+            "allowLan": true,
+            "lanProxyPort": 10808,
+            "splitTunnelMode": "include",
+            "splitTunnelApps": ["telegram", "firefox.exe"],
+            "singboxConfig": {
+                "uuid": "00000000-0000-4000-8000-000000000071",
+                "transport": "tcp",
+                "security": "tls",
+                "sni": "p4.example.com"
+            }
+        });
+        let p_incl = std::env::temp_dir().join(format!("securevpn-p4-incl-{}.json", std::process::id()));
+        build_singbox_config(&include_profile, &p_incl).await.unwrap();
+        if bundled_core.is_file() {
+            let check = Command::new(&bundled_core).args(["check", "-c"]).arg(&p_incl).output().await.unwrap();
+            assert!(check.status.success(), "sing-box p4 include check failed: {}", String::from_utf8_lossy(&check.stderr));
+        }
+        let cfg_i: Value = serde_json::from_slice(&std::fs::read(&p_incl).unwrap()).unwrap();
+        assert_eq!(cfg_i["route"]["final"], "direct");
+        let rules_i = cfg_i["route"]["rules"].as_array().unwrap();
+        assert!(rules_i.iter().any(|r| r["inbound"] == json!(["mixed-in", "lan-in"]) && r["outbound"] == "proxy"));
+        assert!(rules_i.iter().any(|r| r["process_name"] == json!(["telegram.exe", "firefox.exe"]) && r["outbound"] == "proxy"));
+        let _ = std::fs::remove_file(&p_incl);
     }
 }

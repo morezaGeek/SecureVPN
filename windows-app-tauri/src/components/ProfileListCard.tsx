@@ -13,7 +13,7 @@ function countryCode(profile: VpnProfile): string {
 function protocolLabel(profile: VpnProfile, forceXhttpStreamUp: boolean): string {
     const name = PROTOCOL_INFO[profile.protocol]?.displayName ?? profile.protocol
     const config = profile.singboxConfig
-    if (!config || ['hysteria2', 'tuic', 'anytls', 'wireguard', 'openconnect'].includes(profile.protocol)) return name
+    if (!config || ['hysteria2', 'tuic', 'anytls', 'wireguard', 'openconnect', 'ikev2'].includes(profile.protocol)) return name
     const security = config.security === 'reality' || config.reality ? 'REALITY'
         : config.security === 'tls' || config.tls ? 'TLS' : null
     const mode = effectiveXhttpMode(profile, forceXhttpStreamUp)

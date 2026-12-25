@@ -2,10 +2,12 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { useVpn } from '../context/VpnContext'
 import { VpnProfile, VpnProtocol, AuthType, PROTOCOL_INFO, createDefaultProfile, SingboxTransport, SingboxSecurity,
     XHTTP_MODES, effectiveXhttpMode, linkXhttpMode } from '../types'
-import { Plus, Globe, Edit2, Trash2, X, Check, Download, Upload, Clipboard, RefreshCw, Link as LinkIcon, Database, Play, RotateCcw, Share2, ArrowDownWideNarrow } from 'lucide-react'
+import { Plus, Globe, Edit2, Trash2, X, Check, Download, Upload, Clipboard, RefreshCw, Link as LinkIcon, Database, Play, RotateCcw, Share2, ArrowDownWideNarrow, QrCode, Image as ImageIcon } from 'lucide-react'
 import { parseImportPayload, generateShareLink } from '../utils/linkParser'
 import { orderProfilesBySubscription, sortProfilesByPing, type ProfileSort } from '../utils/profilePresentation'
 import ProfileListCard from '../components/ProfileListCard'
+import QrModal from '../components/QrModal'
+import { useLanguage } from '../context/LanguageContext'
 
 export default function ProfilesScreen() {
     const { 
@@ -30,6 +32,9 @@ export default function ProfilesScreen() {
         testingProfileIds,
         settings
     } = useVpn()
+    const { t } = useLanguage()
+    const [qrModal, setQrModal] = useState<{ title: string; value: string } | null>(null)
+    const qrFileInputRef = useRef<HTMLInputElement>(null)
     const [pingMode, setPingMode] = useState<'tcp' | 'http' | 'real'>(() => {
         const saved = localStorage.getItem('vpn-ping-mode')
         if (saved === 'real' || saved === 'tcp') return saved
@@ -188,21 +193,37 @@ export default function ProfilesScreen() {
         }
     }
 
-    const shareProfile = async (profile: VpnProfile) => {
-        let link = ''
+    const buildShareableUri = (profile: VpnProfile): string => {
+        if (profile.protocol === 'ikev2' && profile.serverAddress) {
+            const params = new URLSearchParams()
+            const auth = profile.ikev2AuthType === 'psk' ? 'psk' : 'eap'
+            params.set('auth', auth)
+            if (profile.ikev2RemoteId) params.set('remoteId', profile.ikev2RemoteId)
+            const host = profile.serverAddress.includes(':') && !profile.serverAddress.startsWith('[')
+                ? `[${profile.serverAddress}]` : profile.serverAddress
+            const userInfo = auth === 'psk'
+                ? encodeURIComponent(profile.password || '')
+                : `${encodeURIComponent(profile.username || '')}:${encodeURIComponent(profile.password || '')}`
+            return `ikev2://${userInfo}@${host}:${profile.port || 500}?${params.toString()}#${encodeURIComponent(profile.name)}`
+        }
         const canShare = profile.protocol !== 'openconnect' && (
             Boolean(profile.singboxConfig?.uuid) ||
             (profile.protocol === 'wireguard' && Boolean(profile.singboxConfig?.wgPrivateKey && profile.singboxConfig?.wgPublicKey))
         )
         if (canShare && profile.singboxConfig) {
             try {
-                link = generateShareLink(profile.protocol, profile.name, {
+                return generateShareLink(profile.protocol, profile.name, {
                     ...profile.singboxConfig,
                     address: profile.serverAddress,
                     port: profile.port,
                 })
-            } catch { /* Profiles without a share link can still be exported. */ }
+            } catch { /* fallback below */ }
         }
+        return ''
+    }
+
+    const shareProfile = async (profile: VpnProfile) => {
+        const link = buildShareableUri(profile)
         if (!link) {
             await handleExport([profile])
             return
@@ -212,6 +233,57 @@ export default function ProfilesScreen() {
             setShareStatus({ profileId: profile.id, message: 'Link copied. It includes the profile credentials.' })
         } catch {
             setShareStatus({ profileId: profile.id, message: 'Could not copy the profile link. Try again.' })
+        }
+    }
+
+    const openQrForProfile = (profile: VpnProfile) => {
+        const link = buildShareableUri(profile)
+        if (!link) {
+            setShareStatus({ profileId: profile.id, message: 'QR export is only available for URI-based profiles.' })
+            return
+        }
+        setQrModal({ title: profile.name, value: link })
+    }
+
+    const handleScanQrImageFile = async (file: File) => {
+        try {
+            const Detector = (window as any).BarcodeDetector
+            if (!Detector) {
+                alert('Local QR image decoding is not supported by this WebView2 runtime. Please use Paste Link or Import file.')
+                return
+            }
+            const detector = new Detector({ formats: ['qr_code'] })
+            const bitmap = await createImageBitmap(file)
+            const codes = await detector.detect(bitmap)
+            bitmap.close?.()
+            const raw = codes?.[0]?.rawValue?.trim()
+            if (!raw) {
+                alert('No QR code was detected in the selected image.')
+                return
+            }
+            const parsedItems = parseImportPayload(raw)
+            if (parsedItems.length === 0) {
+                alert('The scanned QR code does not contain a supported VPN link.')
+                return
+            }
+            for (const parsed of parsedItems) {
+                addProfile({
+                    ...createDefaultProfile(),
+                    name: parsed.name,
+                    serverAddress: parsed.config.address,
+                    protocol: parsed.protocol,
+                    port: parsed.config.port,
+                    username: parsed.username || '',
+                    password: parsed.password || '',
+                    ikev2AuthType: parsed.ikev2AuthType,
+                    ikev2RemoteId: parsed.ikev2RemoteId,
+                    singboxConfig: parsed.protocol === 'ikev2' ? undefined : parsed.config
+                })
+            }
+            alert(`Imported ${parsedItems.length} profile(s) from QR image!`)
+        } catch (err) {
+            console.error('QR image scan failed:', err)
+            alert('Failed to decode QR image.')
         }
     }
 
@@ -272,7 +344,11 @@ export default function ProfilesScreen() {
                                 serverAddress: parsed.config.address,
                                 protocol: parsed.protocol,
                                 port: parsed.config.port,
-                                singboxConfig: parsed.config
+                                username: parsed.username || '',
+                                password: parsed.password || '',
+                                ikev2AuthType: parsed.ikev2AuthType,
+                                ikev2RemoteId: parsed.ikev2RemoteId,
+                                singboxConfig: parsed.protocol === 'ikev2' ? undefined : parsed.config
                             })
                             imported++
                         }
@@ -311,7 +387,11 @@ export default function ProfilesScreen() {
                     serverAddress: parsed.config.address,
                     protocol: parsed.protocol,
                     port: parsed.config.port,
-                    singboxConfig: parsed.config
+                    username: parsed.username || '',
+                    password: parsed.password || '',
+                    ikev2AuthType: parsed.ikev2AuthType,
+                    ikev2RemoteId: parsed.ikev2RemoteId,
+                    singboxConfig: parsed.protocol === 'ikev2' ? undefined : parsed.config
                 }
                 addProfile(newProfile)
             }
@@ -396,23 +476,38 @@ export default function ProfilesScreen() {
         <div className="profiles-screen">
             <div className="profiles-scroll">
             <div className="card-header profiles-header">
-                <h2 className="card-title">VPN Profiles</h2>
+                <h2 className="card-title">{t('profiles.title')}</h2>
                 <div className="profiles-controls">
+                    <input
+                        ref={qrFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        style={{ display: 'none' }}
+                        onChange={e => {
+                            const f = e.target.files?.[0]
+                            e.target.value = ''
+                            if (f) void handleScanQrImageFile(f)
+                        }}
+                    />
                     <button className="btn btn-secondary" onClick={handleImportFromClipboard} title="Import from clipboard (V2Ray link)">
                         <Clipboard size={18} />
-                        Paste Link
+                        {t('profiles.pasteLink')}
+                    </button>
+                    <button className="btn btn-secondary" onClick={() => qrFileInputRef.current?.click()} title="Scan QR code from local image file">
+                        <ImageIcon size={18} />
+                        {t('profiles.scanQr')}
                     </button>
                     <button className="btn btn-secondary" onClick={handleImport} title="Import profiles">
                         <Download size={18} />
-                        Import
+                        {t('profiles.import')}
                     </button>
                     <button className="btn btn-secondary" onClick={() => void handleExport()} title="Export profiles" disabled={profiles.length === 0}>
                         <Upload size={18} />
-                        Export
+                        {t('profiles.export')}
                     </button>
                     <button className="btn btn-primary" onClick={openAddModal}>
                         <Plus size={18} />
-                        Add Profile
+                        {t('profiles.addProfile')}
                     </button>
                 </div>
             </div>
@@ -618,6 +713,12 @@ export default function ProfilesScreen() {
                                 ? 'Export this profile as JSON without its login password' : 'Copy the share link, including profile credentials'}>
                             <Share2 size={15} aria-hidden="true" /> Share
                         </button>
+                        {buildShareableUri(actionProfile) && (
+                            <button className="profile-action-button" type="button" onClick={() => openQrForProfile(actionProfile)}
+                                title="Generate local offline QR code">
+                                <QrCode size={15} aria-hidden="true" /> {t('profiles.qr')}
+                            </button>
+                        )}
                         <button className="profile-action-button danger" type="button" onClick={() => handleDelete(actionProfile)}>
                             <Trash2 size={15} aria-hidden="true" /> Delete
                         </button>
@@ -672,7 +773,16 @@ export default function ProfilesScreen() {
                                     <select
                                         className="form-input form-select"
                                         value={formData.protocol}
-                                        onChange={e => handleChange('protocol', e.target.value as VpnProtocol)}
+                                        onChange={e => {
+                                            const nextProto = e.target.value as VpnProtocol
+                                            setFormData(prev => ({
+                                                ...prev,
+                                                protocol: nextProto,
+                                                port: nextProto === 'ikev2'
+                                                    ? (prev.port === 443 ? 500 : prev.port)
+                                                    : (prev.protocol === 'ikev2' && prev.port === 500 ? 443 : prev.port)
+                                            }))
+                                        }}
                                     >
                                         {Object.entries(PROTOCOL_INFO).map(([key, info]) => (
                                             <option key={key} value={key}>{info.displayName}</option>
@@ -694,6 +804,74 @@ export default function ProfilesScreen() {
                                     />
                                 </div>
                             </div>
+
+                            {formData.protocol === 'ikev2' && (
+                                <div style={{ marginTop: 'var(--spacing-md)', borderTop: '1px solid var(--border)', paddingTop: 'var(--spacing-md)' }}>
+                                    <p className="text-muted" style={{ marginBottom: 'var(--spacing-sm)', fontSize: 12 }}>
+                                        Native Windows IKEv2 / IPsec (AES-256 / SHA-256 / DH14). Supports EAP-MSCHAPv2 (Username &amp; Password).
+                                    </p>
+
+                                    <div className="form-group">
+                                        <label className="form-label">Authentication Type</label>
+                                        <select
+                                            className="form-input form-select"
+                                            value={formData.ikev2AuthType || 'eap'}
+                                            onChange={e => handleChange('ikev2AuthType', e.target.value as 'eap' | 'psk')}
+                                        >
+                                            <option value="eap">EAP-MSCHAPv2 (Username &amp; Password — Windows &amp; Android)</option>
+                                            <option value="psk">Pre-Shared Key / PSK (Android 11+ only)</option>
+                                        </select>
+                                    </div>
+
+                                    {(formData.ikev2AuthType || 'eap') === 'eap' ? (
+                                        <>
+                                            <div className="form-group">
+                                                <label className="form-label">Username *</label>
+                                                <input
+                                                    type="text"
+                                                    className="form-input"
+                                                    placeholder="username"
+                                                    value={formData.username}
+                                                    onChange={e => handleChange('username', e.target.value)}
+                                                />
+                                            </div>
+
+                                            <div className="form-group">
+                                                <label className="form-label">Password *</label>
+                                                <input
+                                                    type="password"
+                                                    className="form-input"
+                                                    placeholder="••••••••"
+                                                    value={formData.password}
+                                                    onChange={e => handleChange('password', e.target.value)}
+                                                />
+                                            </div>
+                                        </>
+                                    ) : (
+                                        <div className="form-group">
+                                            <label className="form-label">Pre-Shared Key (PSK) *</label>
+                                            <input
+                                                type="password"
+                                                className="form-input"
+                                                placeholder="Shared secret key"
+                                                value={formData.password}
+                                                onChange={e => handleChange('password', e.target.value)}
+                                            />
+                                        </div>
+                                    )}
+
+                                    <div className="form-group">
+                                        <label className="form-label">Remote ID / Identity (Optional)</label>
+                                        <input
+                                            type="text"
+                                            className="form-input"
+                                            placeholder={formData.serverAddress || 'vpn.example.com'}
+                                            value={formData.ikev2RemoteId || ''}
+                                            onChange={e => handleChange('ikev2RemoteId', e.target.value || undefined)}
+                                        />
+                                    </div>
+                                </div>
+                            )}
 
                             {formData.protocol === 'openconnect' && (
                                 <>
@@ -743,6 +921,74 @@ export default function ProfilesScreen() {
                                         </label>
                                     </div>
                                 </>
+                            )}
+
+                            {formData.protocol === 'ikev2' && (
+                                <div style={{ marginTop: 'var(--spacing-md)', borderTop: '1px solid var(--border)', paddingTop: 'var(--spacing-md)' }}>
+                                    <p className="text-muted" style={{ marginBottom: 'var(--spacing-sm)', fontSize: 12 }}>
+                                        Native Windows IKEv2 / IPsec (AES-256 / SHA-256 / DH14). Supports EAP-MSCHAPv2 (Username &amp; Password).
+                                    </p>
+
+                                    <div className="form-group">
+                                        <label className="form-label">Authentication Type</label>
+                                        <select
+                                            className="form-input form-select"
+                                            value={formData.ikev2AuthType || 'eap'}
+                                            onChange={e => handleChange('ikev2AuthType', e.target.value as 'eap' | 'psk')}
+                                        >
+                                            <option value="eap">EAP-MSCHAPv2 (Username &amp; Password — Windows &amp; Android)</option>
+                                            <option value="psk">Pre-Shared Key / PSK (Android 11+ only)</option>
+                                        </select>
+                                    </div>
+
+                                    {(formData.ikev2AuthType || 'eap') === 'eap' ? (
+                                        <>
+                                            <div className="form-group">
+                                                <label className="form-label">Username *</label>
+                                                <input
+                                                    type="text"
+                                                    className="form-input"
+                                                    placeholder="username"
+                                                    value={formData.username}
+                                                    onChange={e => handleChange('username', e.target.value)}
+                                                />
+                                            </div>
+
+                                            <div className="form-group">
+                                                <label className="form-label">Password *</label>
+                                                <input
+                                                    type="password"
+                                                    className="form-input"
+                                                    placeholder="••••••••"
+                                                    value={formData.password}
+                                                    onChange={e => handleChange('password', e.target.value)}
+                                                />
+                                            </div>
+                                        </>
+                                    ) : (
+                                        <div className="form-group">
+                                            <label className="form-label">Pre-Shared Key (PSK) *</label>
+                                            <input
+                                                type="password"
+                                                className="form-input"
+                                                placeholder="Shared secret key"
+                                                value={formData.password}
+                                                onChange={e => handleChange('password', e.target.value)}
+                                            />
+                                        </div>
+                                    )}
+
+                                    <div className="form-group">
+                                        <label className="form-label">Remote ID / Identity (Optional)</label>
+                                        <input
+                                            type="text"
+                                            className="form-input"
+                                            placeholder={formData.serverAddress || 'vpn.example.com'}
+                                            value={formData.ikev2RemoteId || ''}
+                                            onChange={e => handleChange('ikev2RemoteId', e.target.value || undefined)}
+                                        />
+                                    </div>
+                                </div>
                             )}
 
                             {formData.protocol === 'openconnect' && (
@@ -1362,6 +1608,9 @@ export default function ProfilesScreen() {
                         </div>
                     </div>
                 </div>
+            )}
+            {qrModal && (
+                <QrModal title={qrModal.title} value={qrModal.value} onClose={() => setQrModal(null)} />
             )}
         </div>
     )

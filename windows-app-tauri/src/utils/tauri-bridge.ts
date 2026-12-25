@@ -146,6 +146,26 @@ export function setupTauriBridge() {
                 return '';
             }
         },
+        listRunningApps: async () => {
+            try {
+                return await invoke('list_running_apps') as string[]
+            } catch {
+                return []
+            }
+        },
+        getLocalLanIps: async () => {
+            try {
+                return await invoke('get_local_lan_ips') as string[]
+            } catch {
+                return []
+            }
+        },
+        getUsageHistory: async () => {
+            return await invoke('usage_get_history')
+        },
+        clearUsageHistory: async () => {
+            await invoke('usage_clear_history')
+        },
         onVpnStateChanged: (callback: (state: any) => void) => {
             return subscription('vpn:stateChanged', callback)
         },

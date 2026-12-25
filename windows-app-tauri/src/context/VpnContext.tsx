@@ -519,7 +519,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     undefined,
                     requestId
                 )
-                for (const p of targets) acceptPing(p.id, results[p.id] ?? -1, p.protocol === 'openconnect' ? 'tcp' : 'real', requestId)
+                for (const p of targets) acceptPing(p.id, results[p.id] ?? -1, (p.protocol === 'openconnect' || p.protocol === 'ikev2') ? 'tcp' : 'real', requestId)
             } else {
                 for (let i = 0; i < targets.length && pingRun.current?.id === requestId; i += 4) {
                     await Promise.all(targets.slice(i, i + 4).map(async p => {
@@ -580,12 +580,48 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 const blockAds = activeSettings.blockAds === true
                 const blockMalware = activeSettings.blockMalware === true
                 const effective = withEffectiveXhttpMode(target, activeSettings.forceXhttpStreamUp)
+                const singboxProtos = new Set(['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'tuic', 'anytls', 'wireguard'])
+                const failoverEnabled = activeSettings.autoFailover === true && singboxProtos.has(effective.protocol)
+                const failoverProfiles = failoverEnabled
+                    ? [
+                        effective,
+                        ...profilesRef.current
+                            .filter(p => p.id !== effective.id && singboxProtos.has(p.protocol) &&
+                                (effective.subscriptionId ? p.subscriptionId === effective.subscriptionId : true))
+                            .slice(0, 15)
+                            .map(p => withEffectiveXhttpMode(p, activeSettings.forceXhttpStreamUp))
+                    ]
+                    : []
+                const chainEntryProfile = activeSettings.chainProxyProfileId
+                    ? (() => {
+                        const found = profilesRef.current.find(p =>
+                            p.id === activeSettings.chainProxyProfileId &&
+                            p.id !== effective.id &&
+                            singboxProtos.has(p.protocol)
+                        )
+                        return found ? withEffectiveXhttpMode(found, activeSettings.forceXhttpStreamUp) : undefined
+                    })()
+                    : undefined
                 const enrichedProfile = {
                     ...effective,
                     bypassIranRoutes: isBypassActive,
                     bypassPrivateIps: isBypassActive,
                     blockAds,
                     blockMalware,
+                    killSwitch: activeSettings.killSwitch === true,
+                    allowLan: activeSettings.allowLan === true,
+                    lanProxyPort: activeSettings.lanProxyPort || 10808,
+                    splitTunnelMode: activeSettings.splitTunnelMode || 'off',
+                    splitTunnelApps: activeSettings.splitTunnelApps || [],
+                    autoFailover: failoverEnabled && failoverProfiles.length >= 2,
+                    failoverProfiles: failoverProfiles.length >= 2 ? failoverProfiles : undefined,
+                    tlsFragment: activeSettings.tlsFragment === true,
+                    tlsFragmentPackets: activeSettings.tlsFragmentPackets || 'tlshello',
+                    tlsFragmentLength: activeSettings.tlsFragmentLength || '10-50',
+                    tlsFragmentInterval: activeSettings.tlsFragmentInterval || '10-20',
+                    tlsFragmentFallbackDelay: activeSettings.tlsFragmentFallbackDelay || '500ms',
+                    tlsRecordFragment: activeSettings.tlsRecordFragment === true,
+                    chainEntryProfile,
                     bypassDomains: activeSettings.bypassDomains || [],
                     bypassIps: activeSettings.bypassIps || [],
                     tunnelDnsUrl: activeSettings.tunnelDnsUrl,
@@ -602,6 +638,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
                         bypassPrivateIps: isBypassActive,
                         blockAds,
                         blockMalware,
+                        allowLan: activeSettings.allowLan === true,
+                        lanProxyPort: activeSettings.lanProxyPort || 10808,
+                        splitTunnelMode: activeSettings.splitTunnelMode || 'off',
+                        splitTunnelApps: activeSettings.splitTunnelApps || [],
                         bypassDomains: activeSettings.bypassDomains || [],
                         bypassIps: activeSettings.bypassIps || []
                     } : undefined
@@ -819,7 +859,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
         const merged = { ...previous, ...sanitizedSettings }
         settingsRef.current = merged
         setSettings(merged)
-        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'blockAds', 'blockMalware', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore']
+        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'blockAds', 'blockMalware', 'killSwitch', 'allowLan', 'lanProxyPort', 'splitTunnelMode', 'splitTunnelApps', 'autoFailover', 'tlsFragment', 'tlsFragmentPackets', 'tlsFragmentLength', 'tlsFragmentInterval', 'tlsFragmentFallbackDelay', 'tlsRecordFragment', 'chainProxyProfileId', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore']
         if (!changed.some(key => routingKeys.includes(key)) || connectionStateRef.current !== 'connected' || !window.electronAPI) return true
         pendingRouting.current = merged
         if (applyingRouting.current) return applyingRouting.current
@@ -832,11 +872,47 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 if (connectionStateRef.current !== 'connected' || !active) break
                 const profile = withEffectiveXhttpMode(active, snapshot.forceXhttpStreamUp)
                 const bypass = snapshot.bypassIranRoutes === true
+                const singboxProtos = new Set(['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'tuic', 'anytls', 'wireguard'])
+                const failoverEnabled = snapshot.autoFailover === true && singboxProtos.has(profile.protocol)
+                const failoverProfiles = failoverEnabled
+                    ? [
+                        profile,
+                        ...profilesRef.current
+                            .filter(p => p.id !== profile.id && singboxProtos.has(p.protocol) &&
+                                (profile.subscriptionId ? p.subscriptionId === profile.subscriptionId : true))
+                            .slice(0, 15)
+                            .map(p => withEffectiveXhttpMode(p, snapshot.forceXhttpStreamUp))
+                    ]
+                    : []
+                const chainEntryProfile = snapshot.chainProxyProfileId
+                    ? (() => {
+                        const found = profilesRef.current.find(p =>
+                            p.id === snapshot.chainProxyProfileId &&
+                            p.id !== profile.id &&
+                            singboxProtos.has(p.protocol)
+                        )
+                        return found ? withEffectiveXhttpMode(found, snapshot.forceXhttpStreamUp) : undefined
+                    })()
+                    : undefined
                 const routing = {
                     bypassIranRoutes: bypass,
                     bypassPrivateIps: bypass,
                     blockAds: snapshot.blockAds === true,
                     blockMalware: snapshot.blockMalware === true,
+                    killSwitch: snapshot.killSwitch === true,
+                    allowLan: snapshot.allowLan === true,
+                    lanProxyPort: snapshot.lanProxyPort || 10808,
+                    splitTunnelMode: snapshot.splitTunnelMode || 'off',
+                    splitTunnelApps: snapshot.splitTunnelApps || [],
+                    autoFailover: failoverEnabled && failoverProfiles.length >= 2,
+                    failoverProfiles: failoverProfiles.length >= 2 ? failoverProfiles : undefined,
+                    tlsFragment: snapshot.tlsFragment === true,
+                    tlsFragmentPackets: snapshot.tlsFragmentPackets || 'tlshello',
+                    tlsFragmentLength: snapshot.tlsFragmentLength || '10-50',
+                    tlsFragmentInterval: snapshot.tlsFragmentInterval || '10-20',
+                    tlsFragmentFallbackDelay: snapshot.tlsFragmentFallbackDelay || '500ms',
+                    tlsRecordFragment: snapshot.tlsRecordFragment === true,
+                    chainEntryProfile,
                     bypassDomains: snapshot.bypassDomains || [],
                     bypassIps: snapshot.bypassIps || []
                 }
@@ -877,6 +953,16 @@ export function VpnProvider({ children }: VpnProviderProps) {
 
     connectRef.current = connect
     disconnectRef.current = disconnect
+
+    // One-shot Auto-Connect on startup when enabled
+    const autoConnectTriggeredRef = useRef(false)
+    useEffect(() => {
+        if (!loaded || autoConnectTriggeredRef.current) return
+        if (settings.autoConnect === true && currentProfile && connectionState === 'disconnected') {
+            autoConnectTriggeredRef.current = true
+            void connectRef.current(currentProfile)
+        }
+    }, [loaded, settings.autoConnect, currentProfile, connectionState])
 
     const contextValue = useMemo(() => ({
         connectionState,

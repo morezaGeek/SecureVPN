@@ -124,6 +124,19 @@ export interface ElectronAPI {
     readFile: (filePath: string) => Promise<{ success: boolean; content?: string; error?: string }>
     fetchSubscription: (url: string) => Promise<{ success: boolean; headers?: Record<string, string>; content?: string; error?: string }>
     fetchOriginalIp: () => Promise<string>
+    listRunningApps?: () => Promise<string[]>
+    getLocalLanIps?: () => Promise<string[]>
+    getUsageHistory?: () => Promise<{
+        days: Array<{ date: string; rx: number; tx: number; sessions: number; durationSec: number }>
+        totals: {
+            todayRx: number; todayTx: number
+            weekRx: number; weekTx: number
+            monthRx: number; monthTx: number
+            allRx: number; allTx: number
+            allSessions: number; allDurationSec: number
+        }
+    }>
+    clearUsageHistory?: () => Promise<void>
     onVpnStateChanged: (callback: (state: VpnState) => void) => void | (() => void)
     onVpnLog?: (callback: (log: VpnLog) => void) => void
     onPingResult?: (callback: (result: { profileId: string; latency: number; mode: string; requestId?: string }) => void) => void

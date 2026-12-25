@@ -426,6 +426,34 @@ pub async fn build_xray_outbound(
         _ => {}
     }
 
+    // Phase 3: Xray-core 26.12 native TLS fragment via `streamSettings.finalmask.tcp`
+    let tls_fragment = profile.get("tlsFragment").and_then(Value::as_bool)
+        .or_else(|| cfg.get("tlsFragment").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if tls_fragment {
+        let packets = profile.get("tlsFragmentPackets").and_then(Value::as_str)
+            .or_else(|| cfg.get("tlsFragmentPackets").and_then(Value::as_str))
+            .map(str::trim).filter(|s| !s.is_empty()).unwrap_or("tlshello");
+        let length = profile.get("tlsFragmentLength").and_then(Value::as_str)
+            .or_else(|| cfg.get("tlsFragmentLength").and_then(Value::as_str))
+            .map(str::trim).filter(|s| !s.is_empty()).unwrap_or("10-50");
+        let interval = profile.get("tlsFragmentInterval").and_then(Value::as_str)
+            .or_else(|| cfg.get("tlsFragmentInterval").and_then(Value::as_str))
+            .map(str::trim).filter(|s| !s.is_empty()).unwrap_or("10-20");
+        stream_settings["finalmask"] = json!({
+            "tcp": [
+                {
+                    "type": "fragment",
+                    "settings": {
+                        "packets": packets,
+                        "length": length,
+                        "interval": interval
+                    }
+                }
+            ]
+        });
+    }
+
     let outbound = json!({
         "tag": tag,
         "protocol": protocol,
@@ -443,7 +471,41 @@ pub async fn build_xray_config(
     config_path: &Path,
     socks_port: u16,
 ) -> Result<(String, String), String> {
-    let (raw_server_address, server_ip, outbound) = build_xray_outbound(profile, "proxy", true).await?;
+    let (mut raw_server_address, mut server_ip, mut outbound) = build_xray_outbound(profile, "proxy", true).await?;
+    let mut outbounds = Vec::new();
+
+    // Phase 3: Optional Proxy Chaining via `streamSettings.sockopt.dialerProxy`
+    if let Some(chain_raw) = profile.get("chainEntryProfile").filter(|v| v.is_object()) {
+        let chain_proto = chain_raw.get("protocol").and_then(Value::as_str).unwrap_or("");
+        let same_id = profile.get("id").and_then(Value::as_str).is_some()
+            && profile.get("id") == chain_raw.get("id");
+        if supports_xray_protocol(chain_proto) && !same_id && outbound.get("streamSettings").is_some() {
+            let mut chain_profile = chain_raw.clone();
+            if let Some(obj) = chain_profile.as_object_mut() {
+                for key in ["tlsFragment", "tlsFragmentPackets", "tlsFragmentLength", "tlsFragmentInterval"] {
+                    if let Some(val) = profile.get(key) {
+                        obj.insert(key.to_string(), val.clone());
+                    }
+                }
+            }
+            let (c_raw, c_ip, chain_outbound) = build_xray_outbound(&chain_profile, "chain-entry", true).await?;
+            // Strip finalmask from inner hop when chaining; outer entry hop handles ISP fragmentation
+            if let Some(ss) = outbound.get_mut("streamSettings").and_then(Value::as_object_mut) {
+                ss.remove("finalmask");
+                let sockopt = ss.entry("sockopt").or_insert_with(|| json!({}));
+                sockopt["dialerProxy"] = json!("chain-entry");
+            }
+            outbounds.push(outbound);
+            outbounds.push(chain_outbound);
+            raw_server_address = c_raw;
+            server_ip = c_ip;
+        } else {
+            outbounds.push(outbound);
+        }
+    } else {
+        outbounds.push(outbound);
+    }
+    outbounds.push(json!({ "tag": "direct", "protocol": "freedom" }));
 
     let full_config = json!({
         "log": {
@@ -462,13 +524,7 @@ pub async fn build_xray_config(
                 }
             }
         ],
-        "outbounds": [
-            outbound,
-            {
-                "tag": "direct",
-                "protocol": "freedom"
-            }
-        ],
+        "outbounds": outbounds,
         "routing": {
             "rules": [
                 {
@@ -901,6 +957,39 @@ mod tests {
                     "wgReserved": [12, 34, 56],
                     "wgMtu": 1280,
                     "wgKeepalive": 25
+                }
+            }),
+            json!({
+                "id": "p-frag-chain",
+                "protocol": "vless",
+                "serverAddress": "192.0.2.16",
+                "port": 443,
+                "tlsFragment": true,
+                "tlsFragmentPackets": "tlshello",
+                "tlsFragmentLength": "10-50",
+                "tlsFragmentInterval": "10-20",
+                "chainEntryProfile": {
+                    "id": "p-entry",
+                    "protocol": "vless",
+                    "serverAddress": "192.0.2.17",
+                    "port": 443,
+                    "singboxConfig": {
+                        "uuid": "00000000-0000-4000-8000-000000000017",
+                        "transport": "xhttp",
+                        "mode": "stream-up",
+                        "path": "/entry",
+                        "host": "entry.example.com",
+                        "sni": "entry.example.com",
+                        "security": "tls",
+                        "fingerprint": "chrome"
+                    }
+                },
+                "singboxConfig": {
+                    "uuid": "00000000-0000-4000-8000-000000000016",
+                    "transport": "tcp",
+                    "sni": "exit.example.com",
+                    "security": "tls",
+                    "fingerprint": "chrome"
                 }
             }),
         ];

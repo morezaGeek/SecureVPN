@@ -2454,3 +2454,38 @@ dialog.oc-group-dialog::backdrop {
   }
 }
 
+
+
+/* ===== Phase 5 & 6: Native <dialog> QR Modal + Bilingual RTL Logical Polish ===== */
+dialog.native-qr-dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+}
+
+dialog.native-qr-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+[dir="rtl"] .sidebar {
+  border-right: none;
+  border-left: 1px solid var(--border-color);
+}
+
+[dir="rtl"] .title-bar-buttons {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+[dir="rtl"] .session-meta-divider {
+  padding-left: 0;
+  border-left: none;
+  padding-right: 12px;
+  border-right: 1px solid var(--border-color);
+}
+
+[dir="rtl"] body {
+  font-family: 'Segoe UI', 'Vazirmatn', 'Tahoma', system-ui, sans-serif;
+}

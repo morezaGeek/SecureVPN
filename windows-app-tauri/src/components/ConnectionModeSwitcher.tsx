@@ -10,7 +10,7 @@ export default function ConnectionModeSwitcher({ compact = false }: ConnectionMo
     const { settings, updateSettings, connectionState, currentProfile } = useVpn()
     const mode: ConnectionMode = settings.connectionMode === 'proxy' ? 'proxy' : 'vpn'
     const isLocked = connectionState !== 'disconnected' && connectionState !== 'error'
-    const isOpenConnect = currentProfile?.protocol === 'openconnect'
+    const isVpnOnlyProtocol = currentProfile?.protocol === 'openconnect' || currentProfile?.protocol === 'ikev2'
 
     const selectMode = (next: ConnectionMode) => {
         if (isLocked || next === mode) return
@@ -60,9 +60,9 @@ export default function ConnectionModeSwitcher({ compact = false }: ConnectionMo
                     Disconnect to switch between VPN and Proxy mode.
                 </p>
             )}
-            {!compact && connectionState !== 'connected' && mode === 'proxy' && isOpenConnect && (
+            {!compact && connectionState !== 'connected' && mode === 'proxy' && isVpnOnlyProtocol && (
                 <p className="mode-switcher-hint" role="note">
-                    OpenConnect profiles always use VPN (TUN) mode.
+                    OpenConnect &amp; IKEv2 profiles always use VPN mode.
                 </p>
             )}
         </div>

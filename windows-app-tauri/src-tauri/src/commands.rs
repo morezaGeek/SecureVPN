@@ -18,9 +18,54 @@ pub struct AppState {
     pub active_pids: Arc<Mutex<Vec<u32>>>,
     pub tracked_pids: Arc<std::sync::Mutex<Vec<u32>>>,
     pub(crate) ipv6_block: Mutex<Option<Ipv6Block>>,
+    pub(crate) kill_switch: Mutex<Option<crate::kill_switch::WfpKillSwitch>>,
+    pub ikev2_active: Arc<AtomicBool>,
+    pub lan_fw_active: Arc<AtomicBool>,
     pub is_running: Arc<AtomicBool>,
     pub session: Arc<AtomicU64>,
     pub original_ip: Arc<Mutex<Option<String>>>,
+}
+
+const LAN_FIREWALL_RULE_NAME: &str = "SecureVPN Allow LAN Proxy";
+
+fn remove_lan_firewall_rule_sync() {
+    let _ = hidden_command("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            &format!("name={LAN_FIREWALL_RULE_NAME}"),
+        ])
+        .output();
+}
+
+fn add_lan_firewall_rule_sync(port: u16) -> Result<(), String> {
+    remove_lan_firewall_rule_sync();
+    let out = hidden_command("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            &format!("name={LAN_FIREWALL_RULE_NAME}"),
+            "dir=in",
+            "action=allow",
+            "protocol=TCP",
+            &format!("localport={port}"),
+            "profile=private",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to add LAN firewall rule: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "Could not add Windows Firewall rule for Allow LAN (Administrator rights may be required)".into()
+        } else {
+            stderr
+        });
+    }
+    Ok(())
 }
 
 pub async fn kill_active_pids(state: &AppState) {
@@ -62,6 +107,15 @@ pub fn shutdown_cleanup_sync(app: &AppHandle) {
         if let Ok(mut block) = state.ipv6_block.try_lock() {
             block.take();
         }
+        if let Ok(mut ks) = state.kill_switch.try_lock() {
+            ks.take();
+        }
+        if state.lan_fw_active.swap(false, Ordering::SeqCst) {
+            remove_lan_firewall_rule_sync();
+        }
+        if state.ikev2_active.swap(false, Ordering::SeqCst) {
+            crate::ikev2::disconnect_ikev2_sync();
+        }
     }
 }
 
@@ -97,6 +151,13 @@ pub async fn app_close(window: Window, state: State<'_, AppState>) -> Result<(),
     kill_active_pids(&state).await;
     state.is_running.store(false, Ordering::SeqCst);
     state.ipv6_block.lock().await.take();
+    state.kill_switch.lock().await.take();
+    if state.lan_fw_active.swap(false, Ordering::SeqCst) {
+        remove_lan_firewall_rule_sync();
+    }
+    if state.ikev2_active.swap(false, Ordering::SeqCst) {
+        crate::ikev2::disconnect_ikev2_sync();
+    }
     window.close().map_err(|e| e.to_string())
 }
 
@@ -213,6 +274,13 @@ pub async fn vpn_connect(
     }
     // Disconnect if already connected
     kill_active_pids(&state).await;
+    state.kill_switch.lock().await.take();
+    if state.lan_fw_active.swap(false, Ordering::SeqCst) {
+        remove_lan_firewall_rule_sync();
+    }
+    if state.ikev2_active.swap(false, Ordering::SeqCst) {
+        crate::ikev2::disconnect_ikev2_sync();
+    }
 
     let mut pid_lock = state.active_pid.lock().await;
     let mut pids_lock = state.active_pids.lock().await;
@@ -223,13 +291,24 @@ pub async fn vpn_connect(
     s.profile = Some(profile.clone());
 
     let protocol = profile.get("protocol").and_then(|v| v.as_str()).unwrap_or("vless");
+    let is_ikev2 = protocol == "ikev2";
     let uses_singbox = crate::singbox::is_singbox_protocol(protocol);
     let requested_mode = profile.get("connectionMode").and_then(|v| v.as_str()).unwrap_or("vpn");
     let is_proxy_mode = uses_singbox && requested_mode == "proxy";
+    let kill_switch_requested = profile.get("killSwitch").and_then(Value::as_bool).unwrap_or(false);
+    let allow_lan_requested = uses_singbox && profile.get("allowLan").and_then(Value::as_bool).unwrap_or(false);
+    let lan_proxy_port: u16 = profile
+        .get("lanProxyPort")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p >= 1024 && p != crate::system_proxy::APP_PROXY_PORT && p != 9090)
+        .unwrap_or(10808);
+
     if !uses_singbox && requested_mode == "proxy" {
+        let proto_name = if is_ikev2 { "IKEv2" } else { "OpenConnect" };
         let _ = app.emit("vpn:log", VpnLog {
             level: "info".into(),
-            message: "OpenConnect requires VPN (TUN) mode; connecting with VPN adapter".into(),
+            message: format!("{proto_name} requires VPN mode; connecting with VPN adapter"),
             timestamp: chrono::Utc::now().timestamp_millis() as u64,
         });
     }
@@ -239,19 +318,81 @@ pub async fn vpn_connect(
     state.is_running.store(true, Ordering::SeqCst);
 
     // Route setup/validation errors through the same state cleanup as spawn errors.
-    let spawn_res: Result<(u32, Vec<u32>, String), String> = async {
+    let spawn_res: Result<(u32, Vec<u32>, String, Option<String>), String> = async {
         {
             let mut block = state.ipv6_block.lock().await;
             // System Proxy mode does not create a TUN adapter or require IPv6 firewall blocking.
-            // The legacy OpenConnect adapter configures only IPv4 on Windows.
+            // OpenConnect and native Windows IKEv2 configure IPv4 routing directly.
             if is_proxy_mode || (uses_singbox && prefer_ipv6(&profile)) {
                 block.take();
             } else if block.is_none() {
                 *block = Some(Ipv6Block::install()?);
             }
         }
-        if uses_singbox {
-            let engine = resolve_engine(&profile);
+        if is_ikev2 {
+            let cfg = crate::ikev2::Ikev2Config::from_profile(&profile)?;
+            let _ = app.emit("vpn:log", VpnLog {
+                level: "info".into(),
+                message: format!("Core: Windows Native IKEv2 (EAP-MSCHAPv2, AES-256 / SHA-256 / DH14 -> {})", cfg.server_address),
+                timestamp: chrono::Utc::now().timestamp_millis() as u64,
+            });
+            let assigned_ip = crate::ikev2::connect_ikev2(&cfg).await?;
+            state.ikev2_active.store(true, Ordering::SeqCst);
+
+            if kill_switch_requested {
+                let mut allowed_ips = Vec::new();
+                let resolved = resolve_hostname_to_ip(&cfg.server_address).await;
+                if let Ok(ip) = resolved.parse::<std::net::IpAddr>() {
+                    allowed_ips.push(ip);
+                }
+                let mut allowed_locals = Vec::new();
+                if let Ok(v4) = assigned_ip.parse::<std::net::Ipv4Addr>() {
+                    allowed_locals.push(v4);
+                }
+                let ks_cfg = crate::kill_switch::KillSwitchConfig {
+                    allow_lan: profile.get("bypassPrivateIps").and_then(Value::as_bool).unwrap_or(true),
+                    allow_ikev2: true,
+                    allowed_local_ipv4s: allowed_locals,
+                    allowed_server_ips: allowed_ips,
+                    allowed_app_paths: Vec::new(),
+                };
+                match crate::kill_switch::WfpKillSwitch::install(&ks_cfg) {
+                    Ok(ks) => {
+                        *state.kill_switch.lock().await = Some(ks);
+                        let _ = app.emit("vpn:log", VpnLog {
+                            level: "info".into(),
+                            message: "Dynamic WFP Kill Switch active (IKEv2 tunnel protected)".into(),
+                            timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                        });
+                    }
+                    Err(err) => {
+                        state.ikev2_active.store(false, Ordering::SeqCst);
+                        crate::ikev2::disconnect_ikev2_sync();
+                        return Err(format!("Kill Switch requires Administrator rights: {err}"));
+                    }
+                }
+            }
+            Ok((0, Vec::new(), "Windows Native IKEv2".into(), Some(assigned_ip)))
+        } else if uses_singbox {
+            let failover_requested = profile.get("autoFailover").and_then(Value::as_bool).unwrap_or(false)
+                && profile.get("failoverProfiles").and_then(Value::as_array).map(|a| a.len() >= 2).unwrap_or(false);
+            let chain_requires_singbox = profile.get("chainEntryProfile").and_then(|c| {
+                let c_proto = c.get("protocol").and_then(Value::as_str).unwrap_or("");
+                Some(!crate::xray::supports_xray_protocol(c_proto) || protocol == "wireguard")
+            }).unwrap_or(false);
+            let engine = if failover_requested || chain_requires_singbox {
+                ActiveEngine::Singbox
+            } else {
+                resolve_engine(&profile)
+            };
+            if failover_requested {
+                let count = profile.get("failoverProfiles").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+                let _ = app.emit("vpn:log", VpnLog {
+                    level: "info".into(),
+                    message: format!("Smart Auto-Failover (urltest) active across {} servers (sing-box)", count),
+                    timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                });
+            }
             let sb_bin = resolve_binary(&app, "singbox/sing-box.exe")?;
             let sb_ver = detect_core_version(&sb_bin).await.unwrap_or_else(|| "sing-box".into());
             let sb_config_path = std::env::temp_dir().join("secure-vpn-singbox.json");
@@ -310,7 +451,7 @@ pub async fn vpn_connect(
                     ).await?;
 
                     match spawn_singbox(
-                        app.clone(), sb_bin, sb_config_path, state.is_running.clone(),
+                        app.clone(), sb_bin.clone(), sb_config_path, state.is_running.clone(),
                         state.vpn_state.clone(), state.session.clone(), session,
                     ).await {
                         Ok(sb_pid) => {
@@ -344,7 +485,7 @@ pub async fn vpn_connect(
                     });
                     build_singbox_config_with_rules(&profile, &sb_config_path, None, active_rules_dir.clone()).await?;
                     let sb_pid = spawn_singbox(
-                        app.clone(), sb_bin, sb_config_path, state.is_running.clone(),
+                        app.clone(), sb_bin.clone(), sb_config_path, state.is_running.clone(),
                         state.vpn_state.clone(), state.session.clone(), session,
                     ).await?;
                     let label = if is_proxy_mode {
@@ -385,26 +526,104 @@ pub async fn vpn_connect(
                     }
                     return Err(err);
                 }
-                let _ = app.emit("vpn:log", VpnLog {
-                    level: "info".into(),
-                    message: format!("Windows System Proxy active on {} (original settings backed up)", crate::system_proxy::APP_PROXY_ADDR),
-                    timestamp: chrono::Utc::now().timestamp_millis() as u64,
-                });
-            }
+                    let _ = app.emit("vpn:log", VpnLog {
+                        level: "info".into(),
+                        message: format!("Windows System Proxy active on {} (original settings backed up)", crate::system_proxy::APP_PROXY_ADDR),
+                        timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                    });
+                }
 
-            Ok(started)
+                if allow_lan_requested {
+                    match add_lan_firewall_rule_sync(lan_proxy_port) {
+                        Ok(()) => {
+                            state.lan_fw_active.store(true, Ordering::SeqCst);
+                            let _ = app.emit("vpn:log", VpnLog {
+                                level: "info".into(),
+                                message: format!("Allow LAN active: HTTP/SOCKS5 proxy listening on 0.0.0.0:{lan_proxy_port} (Private Firewall rule added)"),
+                                timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = app.emit("vpn:log", VpnLog {
+                                level: "warning".into(),
+                                message: format!("Allow LAN proxy is listening on 0.0.0.0:{lan_proxy_port}, but Windows Firewall rule failed: {err}"),
+                                timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                            });
+                        }
+                    }
+                }
+
+                if kill_switch_requested && !is_proxy_mode {
+                    let mut allowed_ips = Vec::new();
+                    let mut host_candidates: Vec<String> = Vec::new();
+                    if let Some(h) = profile.get("serverAddress").and_then(Value::as_str) {
+                        host_candidates.push(h.to_string());
+                    }
+                    if let Some(arr) = profile.get("failoverProfiles").and_then(Value::as_array) {
+                        for item in arr {
+                            if let Some(h) = item.get("serverAddress").and_then(Value::as_str) {
+                                host_candidates.push(h.to_string());
+                            }
+                        }
+                    }
+                    if let Some(h) = profile.get("chainEntryProfile").and_then(|c| c.get("serverAddress")).and_then(Value::as_str) {
+                        host_candidates.push(h.to_string());
+                    }
+                    for host in host_candidates {
+                        let resolved = resolve_hostname_to_ip(&host).await;
+                        if let Ok(ip) = resolved.parse::<std::net::IpAddr>() {
+                            if !allowed_ips.contains(&ip) {
+                                allowed_ips.push(ip);
+                            }
+                        }
+                    }
+                    let mut allowed_apps = vec![sb_bin.clone()];
+                    if let Ok(xr) = resolve_binary(&app, "xray/xray.exe") {
+                        allowed_apps.push(xr);
+                    }
+                    let ks_cfg = crate::kill_switch::KillSwitchConfig {
+                        allow_lan: profile.get("bypassPrivateIps").and_then(Value::as_bool).unwrap_or(true) || allow_lan_requested,
+                        allow_ikev2: false,
+                        allowed_local_ipv4s: Vec::new(),
+                        allowed_server_ips: allowed_ips,
+                        allowed_app_paths: allowed_apps,
+                    };
+                    match crate::kill_switch::WfpKillSwitch::install(&ks_cfg) {
+                        Ok(ks) => {
+                            *state.kill_switch.lock().await = Some(ks);
+                            let _ = app.emit("vpn:log", VpnLog {
+                                level: "info".into(),
+                                message: "Dynamic WFP Kill Switch active (non-VPN traffic blocked; auto-clears on exit)".into(),
+                                timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                            });
+                        }
+                        Err(err) => {
+                            for pid in &started.1 {
+                                let _ = hidden_command("taskkill")
+                                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                                    .output();
+                            }
+                            if state.lan_fw_active.swap(false, Ordering::SeqCst) {
+                                remove_lan_firewall_rule_sync();
+                            }
+                            return Err(format!("Kill Switch requires running Secure VPN as Administrator: {err}"));
+                        }
+                    }
+                }
+
+                Ok((started.0, started.1, started.2, None))
         } else {
             let bin_path = resolve_binary(&app, "openconnect/openconnect.exe")?;
             let oc_pid = spawn_openconnect(
                 app.clone(), bin_path, profile.clone(), None, state.is_running.clone(),
                 state.vpn_state.clone(), state.session.clone(), session,
             ).await?;
-            Ok((oc_pid, vec![oc_pid], "OpenConnect".into()))
+            Ok((oc_pid, vec![oc_pid], "OpenConnect".into(), None))
         }
     }.await;
 
     match spawn_res {
-        Ok((pid, all_pids, core_label)) => {
+        Ok((pid, all_pids, core_label, custom_private_ip)) => {
             *pid_lock = Some(pid);
             *pids_lock = all_pids.clone();
             if let Ok(mut tracked) = state.tracked_pids.lock() {
@@ -413,6 +632,8 @@ pub async fn vpn_connect(
             s.status = "connected".into();
             s.stats.private_ip = if is_proxy_mode {
                 crate::system_proxy::APP_PROXY_ADDR.into()
+            } else if let Some(ip) = custom_private_ip {
+                ip
             } else {
                 "172.19.0.1".into()
             };
@@ -420,6 +641,7 @@ pub async fn vpn_connect(
             s.stats.active_core = Some(core_label);
             s.stats.connection_mode = Some(if is_proxy_mode { "proxy".into() } else { "vpn".into() });
             let _ = app.emit("vpn:stateChanged", s.clone());
+            tokio::task::spawn_blocking(crate::usage_history::record_session_start);
 
             if uses_singbox && !is_proxy_mode {
                 crate::system_proxy::restore_system_proxy();
@@ -459,11 +681,18 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
             let session_stats = state.session.clone();
             let vpn_state_arc = state.vpn_state.clone();
             let app_stats = app.clone();
+            let is_ikev2_stats = is_ikev2;
             tokio::spawn(async move {
                 let start_time = std::time::Instant::now();
                 let mut last_upload: u64 = 0;
                 let mut last_download: u64 = 0;
                 let mut last_tick = std::time::Instant::now();
+                let mut ikev2_init_rx: Option<u64> = None;
+                let mut ikev2_init_tx: Option<u64> = None;
+                let mut pending_hist_rx: u64 = 0;
+                let mut pending_hist_tx: u64 = 0;
+                let mut pending_hist_sec: u64 = 0;
+                let mut last_hist_flush = std::time::Instant::now();
 
                 let initial_net_bytes = get_windows_network_bytes();
                 let mut last_net_rx: u64 = initial_net_bytes.map(|(rx, _)| rx).unwrap_or(0);
@@ -542,6 +771,56 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                     let dt = last_tick.elapsed().as_secs_f64().max(0.1);
                     last_tick = std::time::Instant::now();
 
+                    if is_ikev2_stats {
+                        if let Some((connected, rx, tx)) = crate::ikev2::query_ikev2_stats().await {
+                            let mut s = vpn_state_arc.lock().await;
+                            if s.status != "connected" || session_stats.load(Ordering::SeqCst) != session {
+                                break;
+                            }
+                            if !connected {
+                                s.status = "disconnected".into();
+                                is_running_stats.store(false, Ordering::SeqCst);
+                                let _ = app_stats.emit("vpn:stateChanged", s.clone());
+                                let _ = app_stats.emit("vpn:log", VpnLog {
+                                    level: "warning".into(),
+                                    message: "Windows IKEv2 tunnel disconnected".into(),
+                                    timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                                });
+                                break;
+                            }
+                            let base_rx = *ikev2_init_rx.get_or_insert(rx);
+                            let base_tx = *ikev2_init_tx.get_or_insert(tx);
+                            let dl = rx.saturating_sub(base_rx);
+                            let ul = tx.saturating_sub(base_tx);
+                            if last_download > 0 && dl >= last_download {
+                                s.stats.download_speed = ((dl - last_download) as f64 / dt) as u64;
+                                pending_hist_rx = pending_hist_rx.saturating_add(dl - last_download);
+                            } else if last_download == 0 && dl > 0 {
+                                pending_hist_rx = pending_hist_rx.saturating_add(dl);
+                            }
+                            if last_upload > 0 && ul >= last_upload {
+                                s.stats.upload_speed = ((ul - last_upload) as f64 / dt) as u64;
+                                pending_hist_tx = pending_hist_tx.saturating_add(ul - last_upload);
+                            } else if last_upload == 0 && ul > 0 {
+                                pending_hist_tx = pending_hist_tx.saturating_add(ul);
+                            }
+                            pending_hist_sec = pending_hist_sec.saturating_add(1);
+                            if last_hist_flush.elapsed().as_secs() >= 15 {
+                                let (frx, ftx, fsec) = (pending_hist_rx, pending_hist_tx, pending_hist_sec);
+                                pending_hist_rx = 0; pending_hist_tx = 0; pending_hist_sec = 0;
+                                last_hist_flush = std::time::Instant::now();
+                                tokio::task::spawn_blocking(move || crate::usage_history::record_traffic_delta(frx, ftx, fsec));
+                            }
+                            s.stats.total_downloaded = dl;
+                            s.stats.total_uploaded = ul;
+                            s.stats.connected_time = elapsed_ms;
+                            last_download = dl;
+                            last_upload = ul;
+                            let _ = app_stats.emit("vpn:stateChanged", s.clone());
+                        }
+                        continue;
+                    }
+
                     // Try fetching clash stats from sing-box clash api
                     let clash_stats = tokio::task::spawn_blocking(|| {
                         let res = ureq::get("http://127.0.0.1:9090/connections")
@@ -567,9 +846,15 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                     if let Some((dl, ul)) = clash_stats {
                         if last_download > 0 && dl >= last_download {
                             s.stats.download_speed = ((dl - last_download) as f64 / dt) as u64;
+                            pending_hist_rx = pending_hist_rx.saturating_add(dl - last_download);
+                        } else if last_download == 0 && dl > 0 {
+                            pending_hist_rx = pending_hist_rx.saturating_add(dl);
                         }
                         if last_upload > 0 && ul >= last_upload {
                             s.stats.upload_speed = ((ul - last_upload) as f64 / dt) as u64;
+                            pending_hist_tx = pending_hist_tx.saturating_add(ul - last_upload);
+                        } else if last_upload == 0 && ul > 0 {
+                            pending_hist_tx = pending_hist_tx.saturating_add(ul);
                         }
                         s.stats.total_downloaded = dl;
                         s.stats.total_uploaded = ul;
@@ -581,9 +866,11 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                             let init_tx = initial_net_bytes.map(|(_, tx)| tx).unwrap_or(0);
                             if last_net_rx > 0 && cur_rx >= last_net_rx {
                                 s.stats.download_speed = ((cur_rx - last_net_rx) as f64 / dt) as u64;
+                                pending_hist_rx = pending_hist_rx.saturating_add(cur_rx - last_net_rx);
                             }
                             if last_net_tx > 0 && cur_tx >= last_net_tx {
                                 s.stats.upload_speed = ((cur_tx - last_net_tx) as f64 / dt) as u64;
+                                pending_hist_tx = pending_hist_tx.saturating_add(cur_tx - last_net_tx);
                             }
                             s.stats.total_downloaded = cur_rx.saturating_sub(init_rx);
                             s.stats.total_uploaded = cur_tx.saturating_sub(init_tx);
@@ -591,8 +878,19 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                             last_net_tx = cur_tx;
                         }
                     }
+                    pending_hist_sec = pending_hist_sec.saturating_add(1);
+                    if last_hist_flush.elapsed().as_secs() >= 15 {
+                        let (frx, ftx, fsec) = (pending_hist_rx, pending_hist_tx, pending_hist_sec);
+                        pending_hist_rx = 0; pending_hist_tx = 0; pending_hist_sec = 0;
+                        last_hist_flush = std::time::Instant::now();
+                        tokio::task::spawn_blocking(move || crate::usage_history::record_traffic_delta(frx, ftx, fsec));
+                    }
 
                     let _ = app_stats.emit("vpn:stateChanged", s.clone());
+                }
+                if pending_hist_rx > 0 || pending_hist_tx > 0 || pending_hist_sec > 0 {
+                    let (frx, ftx, fsec) = (pending_hist_rx, pending_hist_tx, pending_hist_sec);
+                    tokio::task::spawn_blocking(move || crate::usage_history::record_traffic_delta(frx, ftx, fsec));
                 }
             });
 
@@ -601,6 +899,13 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
         Err(e) => {
             crate::system_proxy::restore_system_proxy();
             state.ipv6_block.lock().await.take();
+            state.kill_switch.lock().await.take();
+            if state.lan_fw_active.swap(false, Ordering::SeqCst) {
+                remove_lan_firewall_rule_sync();
+            }
+            if state.ikev2_active.swap(false, Ordering::SeqCst) {
+                crate::ikev2::disconnect_ikev2_sync();
+            }
             s.status = "error".into();
             state.is_running.store(false, Ordering::SeqCst);
             let _ = app.emit("vpn:stateChanged", s.clone());
@@ -639,6 +944,13 @@ pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Resul
 
     state.is_running.store(false, Ordering::SeqCst);
     state.ipv6_block.lock().await.take();
+    state.kill_switch.lock().await.take();
+    if state.lan_fw_active.swap(false, Ordering::SeqCst) {
+        remove_lan_firewall_rule_sync();
+    }
+    if state.ikev2_active.swap(false, Ordering::SeqCst) {
+        crate::ikev2::disconnect_ikev2_sync();
+    }
     s.status = "disconnected".into();
     s.profile = None;
     s.stats = VpnStats::default();
@@ -736,8 +1048,19 @@ pub async fn singbox_test_latency(state: State<'_, AppState>, pings: State<'_, P
     // soon as its PID/status changes, so a fresh automatic probe can proceed.
     let _guard = pings.live_gate.lock().await;
     let pid = (*state.active_pid.lock().await).ok_or("VPN is disconnected")?;
-    if state.vpn_state.lock().await.status != "connected" { return Err("VPN is disconnected".into()); }
-    let client = {
+    let (status, is_ikev2_conn) = {
+        let guard = state.vpn_state.lock().await;
+        let proto = guard.profile.as_ref().and_then(|p| p.get("protocol")).and_then(Value::as_str) == Some("ikev2");
+        (guard.status.clone(), proto)
+    };
+    if status != "connected" { return Err("VPN is disconnected".into()); }
+    let client = if is_ikev2_conn {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(4))
+            .build()
+            .map_err(|e| e.to_string())?
+    } else {
         let mut cache = pings.live_client.lock().await;
         if cache.as_ref().map(|(cached,_)| *cached) != Some(pid) {
             *cache = Some((pid, crate::latency::proxy_client(2080)?));
@@ -925,7 +1248,7 @@ async fn batch_real_delay(app: &AppHandle, pings: &PingTestState, profiles: Vec<
                     Err(_) => -1,
                 };
                 (ms,"real")
-            } else if profile["protocol"].as_str() == Some("openconnect") {
+            } else if matches!(profile["protocol"].as_str(), Some("openconnect" | "ikev2")) {
                 (run_tcp_ping(profile["serverAddress"].as_str().unwrap_or("").to_owned(),profile["port"].as_u64().unwrap_or(443) as u16).await.unwrap_or(-1),"tcp")
             } else { (-1,"real") };
             (id,ms,mode)
@@ -1213,6 +1536,83 @@ mod original_ip_tests {
             None
         );
     }
+}
+
+#[tauri::command]
+pub async fn list_running_apps() -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(|| {
+        let output = hidden_command("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output()
+            .map_err(|e| format!("Failed to list processes: {e}"))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let ignored = [
+            "system", "system idle process", "registry", "memory compression",
+            "svchost.exe", "csrss.exe", "smss.exe", "wininit.exe", "services.exe",
+            "lsass.exe", "winlogon.exe", "fontdrvhost.exe", "dwm.exe", "conhost.exe",
+            "tasklist.exe", "sing-box.exe", "xray.exe", "openconnect.exe", "secure-vpn.exe",
+        ];
+        let mut apps: Vec<String> = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('"') { continue; }
+            if let Some(end_quote) = trimmed[1..].find('"') {
+                let name = trimmed[1..1 + end_quote].trim();
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".exe")
+                    && !ignored.contains(&lower.as_str())
+                    && !apps.iter().any(|a| a.eq_ignore_ascii_case(name))
+                {
+                    apps.push(name.to_string());
+                }
+            }
+        }
+        apps.sort_by_key(|a| a.to_ascii_lowercase());
+        Ok(apps)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_local_lan_ips() -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(|| {
+        let mut ips: Vec<String> = Vec::new();
+        // Fast primary route probe first
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect("8.8.8.8:80").is_ok() {
+                if let Ok(std::net::SocketAddr::V4(addr)) = sock.local_addr() {
+                    let ip = *addr.ip();
+                    if !ip.is_loopback() && !ip.is_unspecified() && ip.octets()[0..2] != [172, 19] {
+                        ips.push(ip.to_string());
+                    }
+                }
+            }
+        }
+        // Supplement with PowerShell Get-NetIPAddress for private LAN interfaces
+        if let Ok(out) = hidden_command("powershell.exe")
+            .args([
+                "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+                "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -notlike '*Loopback*' -and $_.InterfaceAlias -notlike '*SecureVPN*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' } | Select-Object -ExpandProperty IPAddress"
+            ])
+            .output()
+        {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let trimmed = line.trim();
+                if let Ok(v4) = trimmed.parse::<std::net::Ipv4Addr>() {
+                    if !v4.is_loopback() && !v4.is_unspecified() && v4.octets()[0..2] != [172, 19] {
+                        let s = v4.to_string();
+                        if !ips.contains(&s) {
+                            ips.push(s);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(ips)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

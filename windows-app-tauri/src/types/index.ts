@@ -1,6 +1,7 @@
 // VPN Protocol types
 export type VpnProtocol =
     | 'openconnect'
+    | 'ikev2'
     | 'vless'
     | 'vmess'
     | 'trojan'
@@ -12,6 +13,7 @@ export type VpnProtocol =
 
 export const PROTOCOL_INFO: Record<VpnProtocol, { displayName: string; description: string }> = {
     openconnect: { displayName: 'OpenConnect', description: 'Cisco AnyConnect compatible' },
+    ikev2: { displayName: 'IKEv2', description: 'Native OS IKEv2 / IPsec VPN' },
     vless: { displayName: 'VLESS', description: 'Lightweight V2Ray protocol' },
     vmess: { displayName: 'VMess', description: 'V2Ray main protocol' },
     trojan: { displayName: 'Trojan', description: 'Trojan-GFW protocol' },
@@ -148,6 +150,10 @@ export interface VpnProfile {
     preferWintun: boolean
     bypassIranRoutes?: boolean        // Route Iranian IPs directly (bypass VPN tunnel)
 
+    // IKEv2 specific
+    ikev2AuthType?: 'eap' | 'psk'
+    ikev2RemoteId?: string
+
     // sing-box specific (for VLESS, VMess, Trojan, Shadowsocks)
     singboxConfig?: SingboxProfile
     // Local XHTTP mode choice; kept outside singboxConfig so subscription refreshes preserve it.
@@ -216,6 +222,15 @@ export interface VpnSubscription {
 // App settings
 export interface AppSettings {
     startWithWindows: boolean
+    autoConnect?: boolean
+    autoFailover?: boolean
+    tlsFragment?: boolean
+    tlsFragmentPackets?: string
+    tlsFragmentLength?: string
+    tlsFragmentInterval?: string
+    tlsFragmentFallbackDelay?: string
+    tlsRecordFragment?: boolean
+    chainProxyProfileId?: string
     minimizeToTray: boolean
     bufferSize: number
     tcpNoDelay: boolean
@@ -227,6 +242,11 @@ export interface AppSettings {
     bypassIranRoutes?: boolean
     blockAds?: boolean
     blockMalware?: boolean
+    killSwitch?: boolean
+    allowLan?: boolean
+    lanProxyPort?: number
+    splitTunnelMode?: 'off' | 'exclude' | 'include'
+    splitTunnelApps?: string[]
     bypassDomains?: string[]
     bypassIps?: string[]
     tunnelDnsUrl: string
@@ -293,6 +313,15 @@ export function createDefaultProfile(): VpnProfile {
 export function createDefaultSettings(): AppSettings {
     return {
         startWithWindows: false,
+        autoConnect: false,
+        autoFailover: false,
+        tlsFragment: false,
+        tlsFragmentPackets: 'tlshello',
+        tlsFragmentLength: '10-50',
+        tlsFragmentInterval: '10-20',
+        tlsFragmentFallbackDelay: '500ms',
+        tlsRecordFragment: false,
+        chainProxyProfileId: '',
         minimizeToTray: true,
         bufferSize: 2097152, // 2MB
         tcpNoDelay: true,
@@ -304,6 +333,11 @@ export function createDefaultSettings(): AppSettings {
         bypassIranRoutes: false,
         blockAds: false,
         blockMalware: false,
+        killSwitch: false,
+        allowLan: false,
+        lanProxyPort: 10808,
+        splitTunnelMode: 'off',
+        splitTunnelApps: [],
         bypassDomains: [],
         bypassIps: [],
         tunnelDnsUrl: DEFAULT_TUNNEL_DNS_URL,

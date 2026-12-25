@@ -9,13 +9,15 @@ import { ThemeProvider } from '../src/context/ThemeContext'
 import { UpdateProvider } from '../src/context/UpdateContext'
 import UpdateButton from '../src/components/UpdateButton'
 import { parseShareLink, parseSubscriptionData, generateShareLink, parseImportPayload, parseWireGuardConf } from '../src/utils/linkParser'
+import { encodeQrMatrix, encodeQrSvgPath } from '../src/utils/qrCode'
+import { encryptSvpnBackup, decryptSvpnBackup } from '../src/utils/svpnBackup'
 import { pingTone, sortProfilesByPing } from '../src/utils/profilePresentation'
 import { detectCountryCode, stripFlagEmojis } from '../src/utils/flags'
 import { effectiveXhttpMode, withEffectiveXhttpMode } from '../src/types'
 const storage = new Map<string,string>()
 Object.assign(globalThis, {
  localStorage: {getItem:(k:string)=>storage.get(k)??null,setItem:(k:string,v:string)=>storage.set(k,v),removeItem:(k:string)=>storage.delete(k)},
- document:{documentElement:{setAttribute(){}},activeElement:null,addEventListener(){},removeEventListener(){}},
+ document:{documentElement:{lang:'en',dir:'ltr',setAttribute(){}},activeElement:null,addEventListener(){},removeEventListener(){}},
  window:{addEventListener(){},removeEventListener(){},dispatchEvent(){},setInterval,clearInterval},
 })
 const profile = (id:string,sub:string) => ({id,name:id,subscriptionId:sub,protocol:'vless',serverAddress:'example.com',port:443,singboxConfig:{transport:'ws',security:'tls'}})
@@ -468,7 +470,75 @@ proxy-groups:
  assert.equal(adBlockPayloads.at(-1).blockMalware, true, 'Enabling Block Malware applies blockMalware=true to live connection');
  assert.equal(JSON.parse(storage.get('vpn-settings')!).blockAds, true);
  assert.equal(JSON.parse(storage.get('vpn-settings')!).blockMalware, true);
+ // Phase 2: Auto-Connect & Smart Auto-Failover (urltest) switches persist and include failoverProfiles.
+ const autoConnectToggle = app.root.findByProps({ id: 'auto-connect' });
+ const autoFailoverToggle = app.root.findByProps({ id: 'auto-failover' });
+ assert.equal(autoConnectToggle.props.checked, false);
+ assert.equal(autoFailoverToggle.props.checked, false);
+ await flush(() => autoConnectToggle.props.onChange({ target: { checked: true } }));
+ await flush(() => autoFailoverToggle.props.onChange({ target: { checked: true } }));
+ assert.equal(JSON.parse(storage.get('vpn-settings')!).autoConnect, true);
+ assert.equal(JSON.parse(storage.get('vpn-settings')!).autoFailover, true);
+ assert.equal(adBlockPayloads.at(-1).autoFailover, true, 'Enabling Smart Auto-Failover sends autoFailover=true');
+ assert.ok(Array.isArray(adBlockPayloads.at(-1).failoverProfiles) && adBlockPayloads.at(-1).failoverProfiles.length === 2, 'Sibling subscription servers are included as urltest failover candidates');
+ // Phase 3: TLS Fragment & Proxy Chaining toggles persist and attach to live connect payload.
+ const tlsFragToggle = app.root.findByProps({ id: 'tls-fragment' });
+ await flush(() => tlsFragToggle.props.onChange({ target: { checked: true } }));
+ assert.equal(adBlockPayloads.at(-1).tlsFragment, true, 'Enabling TLS Fragment sends tlsFragment=true');
+ const chainSelect = app.root.findByProps({ id: 'chain-proxy-select' });
+ await flush(() => chainSelect.props.onChange({ target: { value: 'sale-1' } }));
+ assert.equal(adBlockPayloads.at(-1).chainEntryProfile?.id, 'sale-1', 'Selecting a chain relay attaches chainEntryProfile');
+ // Phase 4: Dynamic Kill Switch, Allow LAN, Per-App Split Tunneling, and ikev2:// URI parsing.
+ const parsedIkev2 = parseShareLink('ikev2://alice:s3cr3t@vpn.example.com:500?auth=eap&remoteId=gw.example.com#Corp%20IKEv2');
+ assert.equal(parsedIkev2?.protocol, 'ikev2');
+ assert.equal(parsedIkev2?.username, 'alice');
+ assert.equal(parsedIkev2?.password, 's3cr3t');
+ assert.equal(parsedIkev2?.ikev2AuthType, 'eap');
+ assert.equal(parsedIkev2?.ikev2RemoteId, 'gw.example.com');
+ const ksToggle = app.root.findByProps({ id: 'kill-switch' });
+ const lanToggle = app.root.findByProps({ id: 'allow-lan' });
+ const splitSelect = app.root.findByProps({ id: 'split-tunnel-mode' });
+ await flush(() => ksToggle.props.onChange({ target: { checked: true } }));
+ await flush(() => lanToggle.props.onChange({ target: { checked: true } }));
+ await flush(() => splitSelect.props.onChange({ target: { value: 'exclude' } }));
+ assert.equal(adBlockPayloads.at(-1).killSwitch, true, 'Enabling Kill Switch forwards killSwitch=true');
+ assert.equal(adBlockPayloads.at(-1).allowLan, true, 'Enabling Allow LAN forwards allowLan=true');
+ assert.equal(adBlockPayloads.at(-1).splitTunnelMode, 'exclude', 'Per-App Split Tunneling mode forwards cleanly');
+ // Phase 5: Local SVG QR matrix encoder + Encrypted .svpn backup round-trip & wrong-password rejection + Usage History tab.
+ const qrMat = encodeQrMatrix('vless://00000000-0000-4000-8000-000000000001@example.com:443?security=tls#Test');
+ assert.ok(qrMat.version >= 4 && qrMat.size === qrMat.version * 4 + 17);
+ assert.equal(qrMat.modules[0][0], true, 'Top-left QR finder corner is dark');
+ assert.equal(qrMat.modules[0][qrMat.size - 1], true, 'Top-right QR finder corner is dark');
+ assert.equal(qrMat.modules[qrMat.size - 1][0], true, 'Bottom-left QR finder corner is dark');
+ const qrSvg = encodeQrSvgPath(qrMat, 4);
+ assert.equal(qrSvg.viewBox, qrMat.size + 8);
+ assert.ok(qrSvg.path.length > 100);
+ const encryptedSvpn = await encryptSvpnBackup(fixtures as any, [{ id: 's1', name: 'Sub1', url: 'https://example.com/sub', upload: 0, download: 0, total: 0, expire: 0, lastUpdated: 0, createdAt: 0 }], 'Str0ngPass!', 10_000);
+ const parsedEnv = JSON.parse(encryptedSvpn);
+ assert.equal(parsedEnv.format, 'svpn-v1');
+ assert.equal(parsedEnv.cipher, 'AES-256-GCM');
+ const restoredSvpn = await decryptSvpnBackup(encryptedSvpn, 'Str0ngPass!');
+ assert.equal(restoredSvpn.profiles.length, fixtures.length);
+ assert.equal(restoredSvpn.subscriptions.length, 1);
+ await assert.rejects(() => decryptSvpnBackup(encryptedSvpn, 'WrongPass!'), /Incorrect password/);
+ // Usage screen renders gracefully via getUsageHistory IPC
+ (api as any).getUsageHistory = async () => ({
+  days: [{ date: '2026-12-25', rx: 1048576, tx: 524288, sessions: 3, durationSec: 1800 }],
+  totals: { todayRx: 1048576, todayTx: 524288, weekRx: 1048576, weekTx: 524288, monthRx: 1048576, monthTx: 524288, allRx: 1048576, allTx: 524288, allSessions: 3, allDurationSec: 1800 }
+ });
+ await flush(() => button(app, 'Usage').props.onClick());
+ assert.ok(text(app.toJSON()).includes('Usage History'));
+ assert.ok(text(app.toJSON()).includes('1.5 MB'));
+ // Phase 6: Bilingual EN/FA + RTL switching updates document dir & UI strings.
+ await flush(() => button(app, 'Settings').props.onClick());
+ const langSelect = app.root.findByProps({ id: 'app-language-select' });
+ await flush(() => langSelect.props.onChange({ target: { value: 'fa' } }));
+ assert.equal((globalThis.document.documentElement as any).dir, 'rtl', 'Persian activates RTL direction');
+ assert.equal((globalThis.document.documentElement as any).lang, 'fa');
+ assert.ok(text(app.toJSON()).includes('تنظیمات'), 'Persian UI strings render immediately');
+ await flush(() => langSelect.props.onChange({ target: { value: 'en' } }));
+ assert.equal((globalThis.document.documentElement as any).dir, 'ltr', 'English restores LTR direction');
  await flush(() => app.unmount());
- console.log('PASS: ping workflows, persistence, Phase 1 protocols/parsers/AdBlock, bypass save, sidebar quick-connect, core updates, and routing rules')
+ console.log('PASS: ALL Windows Phases 1-6 verified (Protocols, Parsers, AdBlock, Failover, Fragment, Chaining, KillSwitch, LAN, SplitTunnel, IKEv2, Usage, QR, Encrypted .svpn, Bilingual RTL)')
 }
 run().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1)})

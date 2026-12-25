@@ -1,9 +1,11 @@
 import { useVpn } from '../context/VpnContext'
+import { useLanguage } from '../context/LanguageContext'
 import { FileText, Trash2, Copy } from 'lucide-react'
 import { useState } from 'react'
 
 export default function LogsScreen() {
     const { logs, clearLogs } = useVpn()
+    const { t } = useLanguage()
     const [copied, setCopied] = useState(false)
 
     const formatTime = (timestamp: number) => {
@@ -34,7 +36,7 @@ export default function LogsScreen() {
     return (
         <div>
             <div className="card-header">
-                <h2 className="card-title">Connection Logs</h2>
+                <h2 className="card-title">{t('logs.title')}</h2>
                 <div style={{ display: 'flex', gap: '8px' }}>
                     {logs.length > 0 && (
                         <>

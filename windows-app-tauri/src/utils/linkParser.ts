@@ -12,9 +12,13 @@ export interface ParsedLink {
     protocol: VpnProtocol
     name: string
     config: SingboxProfile
+    username?: string
+    password?: string
+    ikev2AuthType?: 'eap' | 'psk'
+    ikev2RemoteId?: string
 }
 
-const SUPPORTED_URI_RE = /^(vless|vmess|trojan|ss|hysteria2|hy2|tuic|anytls|wireguard|wg):\/\//i
+const SUPPORTED_URI_RE = /^(vless|vmess|trojan|ss|hysteria2|hy2|tuic|anytls|wireguard|wg|ikev2):\/\//i
 
 function encodeBase64Text(text: string): string {
     return btoa(Array.from(new TextEncoder().encode(text), byte => String.fromCharCode(byte)).join(''))
@@ -157,9 +161,55 @@ export function parseShareLink(link: string): ParsedLink | null {
         return parseAnyTlsLink(link)
     } else if (lower.startsWith('wireguard://') || lower.startsWith('wg://')) {
         return parseWireGuardLink(link)
+    } else if (lower.startsWith('ikev2://')) {
+        return parseIkev2Link(link)
     }
 
     return null
+}
+
+/**
+ * Parse IKEv2 share link
+ * Format: ikev2://username:password@host[:500]?auth=eap&remoteId=vpn.example.com#name
+ * Or PSK: ikev2://psk@host[:500]?auth=psk&remoteId=vpn.example.com#name
+ */
+export function parseIkev2Link(link: string): ParsedLink | null {
+    try {
+        const uri = new URL(link.replace(/^ikev2:\/\//i, 'http://'))
+        const address = uri.hostname.replace(/^\[|\]$/g, '')
+        if (!address) return null
+        const port = parseInt(uri.port || '500', 10)
+        const name = safeDecodeURIComponent(uri.hash.slice(1)) || `IKEv2-${address}`
+        const params = uri.searchParams
+        const rawAuth = (params.get('auth') || params.get('authType') || 'eap').trim().toLowerCase()
+        const ikev2AuthType: 'eap' | 'psk' = rawAuth === 'psk' ? 'psk' : 'eap'
+        const rawUser = safeDecodeURIComponent(uri.username)
+        const rawPass = safeDecodeURIComponent(uri.password)
+        const username = ikev2AuthType === 'psk' ? '' : rawUser
+        const password = ikev2AuthType === 'psk' ? (rawPass || rawUser) : rawPass
+        const ikev2RemoteId = params.get('remoteId') || params.get('remote_id') || params.get('identity') || undefined
+
+        const config: SingboxProfile = {
+            uuid: '',
+            address,
+            port,
+            transport: 'tcp',
+            security: 'none'
+        }
+
+        return {
+            protocol: 'ikev2',
+            name,
+            config,
+            username,
+            password,
+            ikev2AuthType,
+            ikev2RemoteId
+        }
+    } catch (error) {
+        console.error('Failed to parse IKEv2 link:', error)
+        return null
+    }
 }
 
 /**

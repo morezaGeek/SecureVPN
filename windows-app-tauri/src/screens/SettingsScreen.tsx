@@ -1,24 +1,137 @@
 import { useState, useEffect, useRef } from 'react'
 import { useVpn } from '../context/VpnContext'
 import { useTheme } from '../context/ThemeContext'
-import { Sun, Moon, Bell, Shield, ShieldAlert, Ban, Globe, Network, Check, Save, Cpu } from 'lucide-react'
+import { useLanguage } from '../context/LanguageContext'
+import { Sun, Moon, Bell, Shield, ShieldAlert, Ban, Globe, Network, Check, Save, Cpu, Lock, Share2, Layers, RefreshCw, Plus, X, Languages, KeyRound, Download, Upload } from 'lucide-react'
 import UpdateButton from '../components/UpdateButton'
 import CoreUpdatesPanel from '../components/CoreUpdatesPanel'
 import IranRulesPanel from '../components/IranRulesPanel'
 import TunnelDnsSettings from '../components/TunnelDnsSettings'
 import { useUpdates } from '../context/UpdateContext'
+import { encryptSvpnBackup, decryptSvpnBackup } from '../utils/svpnBackup'
 import packageJson from '../../package.json'
 import type { VpnCorePreference } from '../types'
 
 export default function SettingsScreen() {
-    const { settings, updateSettings, connectionState } = useVpn()
+    const { settings, updateSettings, connectionState, profiles, currentProfile, subscriptions, addProfile, addSubscription } = useVpn()
     const { theme, toggleTheme } = useTheme()
+    const { language, setLanguage, t } = useLanguage()
     const { coreVersions } = useUpdates()
 
     const [bypassDomainsInput, setBypassDomainsInput] = useState<string>('')
     const [bypassIpsInput, setBypassIpsInput] = useState<string>('')
     const [domainsSaved, setDomainsSaved] = useState<boolean>(false)
     const [ipsSaved, setIpsSaved] = useState<boolean>(false)
+    const [lanIps, setLanIps] = useState<string[]>([])
+    const [runningApps, setRunningApps] = useState<string[]>([])
+    const [loadingApps, setLoadingApps] = useState<boolean>(false)
+    const [customAppInput, setCustomAppInput] = useState<string>('')
+    const [backupPassword, setBackupPassword] = useState<string>('')
+    const [backupStatus, setBackupStatus] = useState<string>('')
+    const [backupBusy, setBackupBusy] = useState<boolean>(false)
+
+    const handleExportSvpn = async () => {
+        const api = window.electronAPI
+        if (!api) return
+        if (backupPassword.length < 4) {
+            setBackupStatus('Enter a password of at least 4 characters.')
+            return
+        }
+        setBackupBusy(true)
+        setBackupStatus('')
+        try {
+            const encrypted = await encryptSvpnBackup(profiles, subscriptions, backupPassword)
+            const res = await api.showSaveDialog({
+                title: 'Export Encrypted Backup (.svpn)',
+                defaultPath: 'securevpn-backup.svpn',
+                filters: [{ name: 'SecureVPN Encrypted Backup', extensions: ['svpn'] }]
+            })
+            if (!res.canceled && res.filePath) {
+                const wr = await api.writeFile(res.filePath, encrypted)
+                if (wr.success) {
+                    setBackupStatus(`Encrypted backup saved (${profiles.length} profiles, ${subscriptions.length} subscriptions).`)
+                } else {
+                    setBackupStatus(`Failed to write backup: ${wr.error}`)
+                }
+            }
+        } catch (err) {
+            setBackupStatus(`Export error: ${String(err)}`)
+        } finally {
+            setBackupBusy(false)
+        }
+    }
+
+    const handleImportSvpn = async () => {
+        const api = window.electronAPI
+        if (!api) return
+        if (backupPassword.length < 4) {
+            setBackupStatus('Enter the backup password (at least 4 characters) first.')
+            return
+        }
+        setBackupBusy(true)
+        setBackupStatus('')
+        try {
+            const res = await api.showOpenDialog({
+                title: 'Restore Encrypted Backup (.svpn)',
+                filters: [
+                    { name: 'SecureVPN Encrypted Backup', extensions: ['svpn'] },
+                    { name: 'All Files', extensions: ['*'] }
+                ],
+                properties: ['openFile']
+            })
+            if (!res.canceled && res.filePaths?.[0]) {
+                const rd = await api.readFile(res.filePaths[0])
+                if (!rd.success || !rd.content) {
+                    setBackupStatus(`Failed to read file: ${rd.error}`)
+                    return
+                }
+                const restored = await decryptSvpnBackup(rd.content, backupPassword)
+                for (const p of restored.profiles) {
+                    addProfile(p)
+                }
+                for (const s of restored.subscriptions) {
+                    if (!subscriptions.some(existing => existing.url === s.url)) {
+                        await addSubscription(s.url, s.name)
+                    }
+                }
+                setBackupStatus(`Restored ${restored.profiles.length} profile(s) and ${restored.subscriptions.length} subscription(s).`)
+            }
+        } catch (err) {
+            setBackupStatus(String(err instanceof Error ? err.message : err))
+        } finally {
+            setBackupBusy(false)
+        }
+    }
+
+    useEffect(() => {
+        if (settings.allowLan && window.electronAPI?.getLocalLanIps) {
+            void window.electronAPI.getLocalLanIps().then(setLanIps)
+        }
+    }, [settings.allowLan])
+
+    const refreshRunningApps = async () => {
+        if (!window.electronAPI?.listRunningApps) return
+        setLoadingApps(true)
+        try {
+            const apps = await window.electronAPI.listRunningApps()
+            setRunningApps(apps)
+        } finally {
+            setLoadingApps(false)
+        }
+    }
+
+    const addSplitApp = (raw: string) => {
+        const clean = raw.trim()
+        if (!clean) return
+        const current = settings.splitTunnelApps || []
+        if (current.some(a => a.toLowerCase() === clean.toLowerCase())) return
+        void updateSettings({ splitTunnelApps: [...current, clean] })
+    }
+
+    const removeSplitApp = (target: string) => {
+        const current = settings.splitTunnelApps || []
+        void updateSettings({ splitTunnelApps: current.filter(a => a !== target) })
+    }
 
     useEffect(() => {
         setBypassDomainsInput((settings.bypassDomains || []).join('\n'))
@@ -93,19 +206,42 @@ export default function SettingsScreen() {
 
     return (
         <div>
-            <h2 className="card-title" style={{ marginBottom: 'var(--spacing-xl)' }}>Settings</h2>
+            <h2 className="card-title" style={{ marginBottom: 'var(--spacing-xl)' }}>{t('settings.title')}</h2>
 
             {/* Appearance Settings */}
             <div className="settings-section">
-                <h3 className="settings-section-title">Appearance</h3>
+                <h3 className="settings-section-title">{t('settings.appearance')}</h3>
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="app-language-select" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Languages size={18} aria-hidden="true" />
+                            {t('settings.language')}
+                        </label>
+                        <span className="settings-label-description" id="app-language-description">
+                            {t('settings.languageDesc')}
+                        </span>
+                    </div>
+                    <select
+                        id="app-language-select"
+                        aria-describedby="app-language-description"
+                        className="form-input form-select"
+                        style={{ width: 'auto' }}
+                        value={language}
+                        onChange={e => setLanguage(e.target.value === 'fa' ? 'fa' : 'en')}
+                    >
+                        <option value="en">English (LTR)</option>
+                        <option value="fa">فارسی / Persian (RTL)</option>
+                    </select>
+                </div>
 
                 <div className="settings-row">
                     <div className="settings-label">
                         <span className="settings-label-text" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                             {theme === 'dark' ? <Moon size={18} /> : <Sun size={18} />}
-                            Dark Mode
+                            {t('settings.darkMode')}
                         </span>
-                        <span className="settings-label-description">Switch between dark and light themes</span>
+                        <span className="settings-label-description">{t('settings.darkModeDesc')}</span>
                     </div>
                     <label className="toggle">
                         <input
@@ -149,6 +285,26 @@ export default function SettingsScreen() {
                             type="checkbox"
                             checked={settings.startWithWindows}
                             onChange={e => updateSettings({ startWithWindows: e.target.checked })}
+                        />
+                        <span className="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="auto-connect">Auto-Connect on Startup</label>
+                        <span className="settings-label-description" id="auto-connect-description">
+                            Automatically connect to the last selected server when Secure VPN opens
+                        </span>
+                    </div>
+                    <label className="toggle">
+                        <input
+                            id="auto-connect"
+                            type="checkbox"
+                            role="switch"
+                            aria-describedby="auto-connect-description"
+                            checked={settings.autoConnect === true}
+                            onChange={e => { void updateSettings({ autoConnect: e.target.checked }) }}
                         />
                         <span className="toggle-slider"></span>
                     </label>
@@ -201,6 +357,26 @@ export default function SettingsScreen() {
                 </div>
 
                 <CoreUpdatesPanel />
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="auto-failover">Smart Auto-Failover (urltest)</label>
+                        <span className="settings-label-description" id="auto-failover-description">
+                            Continuously health-check servers in your active subscription every 3 minutes and automatically fail over to the fastest healthy server without dropping active connections
+                        </span>
+                    </div>
+                    <label className="toggle">
+                        <input
+                            id="auto-failover"
+                            type="checkbox"
+                            role="switch"
+                            aria-describedby="auto-failover-description"
+                            checked={settings.autoFailover === true}
+                            onChange={e => { void updateSettings({ autoFailover: e.target.checked }) }}
+                        />
+                        <span className="toggle-slider"></span>
+                    </label>
+                </div>
 
                 {/* Combined Iran & Private IP Bypass Switch */}
                 <div className="settings-row">
@@ -331,6 +507,319 @@ export default function SettingsScreen() {
                         <option value="gvisor">gVisor</option>
                     </select>
                 </div>
+            </div>
+
+            <div className="settings-section">
+                <h3 className="settings-section-title">Anti-Censorship &amp; Chaining</h3>
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="tls-fragment">TLS Fragment (Anti-DPI)</label>
+                        <span className="settings-label-description" id="tls-fragment-description">
+                            Splits TLS ClientHello packets to bypass SNI-based DPI filtering (uses native sing-box 1.14 TLS fragment and Xray 26.12 finalmask.tcp)
+                        </span>
+                    </div>
+                    <label className="toggle">
+                        <input
+                            id="tls-fragment"
+                            type="checkbox"
+                            role="switch"
+                            aria-describedby="tls-fragment-description"
+                            checked={settings.tlsFragment === true}
+                            onChange={e => { void updateSettings({ tlsFragment: e.target.checked }) }}
+                        />
+                        <span className="toggle-slider"></span>
+                    </label>
+                </div>
+
+                {settings.tlsFragment && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 'var(--spacing-md)', padding: '8px 0 12px' }}>
+                        <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label" htmlFor="tls-frag-length">Fragment Length (bytes)</label>
+                            <input
+                                id="tls-frag-length"
+                                type="text"
+                                className="form-input"
+                                value={settings.tlsFragmentLength || '10-50'}
+                                onChange={e => { void updateSettings({ tlsFragmentLength: e.target.value }) }}
+                            />
+                        </div>
+                        <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label" htmlFor="tls-frag-interval">Interval (ms)</label>
+                            <input
+                                id="tls-frag-interval"
+                                type="text"
+                                className="form-input"
+                                value={settings.tlsFragmentInterval || '10-20'}
+                                onChange={e => { void updateSettings({ tlsFragmentInterval: e.target.value }) }}
+                            />
+                        </div>
+                        <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label" htmlFor="tls-frag-packets">Packets</label>
+                            <select
+                                id="tls-frag-packets"
+                                className="form-input form-select"
+                                value={settings.tlsFragmentPackets || 'tlshello'}
+                                onChange={e => { void updateSettings({ tlsFragmentPackets: e.target.value }) }}
+                            >
+                                <option value="tlshello">tlshello (Recommended)</option>
+                                <option value="1-3">1-3 (Aggressive)</option>
+                                <option value="1-5">1-5</option>
+                            </select>
+                        </div>
+                    </div>
+                )}
+
+                {settings.tlsFragment && (
+                    <div className="settings-row">
+                        <div className="settings-label">
+                            <label className="settings-label-text" htmlFor="tls-record-fragment">TLS Record Fragment (sing-box)</label>
+                            <span className="settings-label-description" id="tls-record-fragment-description">
+                                Additionally fragments TLS records at the record layer for stricter DPI networks
+                            </span>
+                        </div>
+                        <label className="toggle">
+                            <input
+                                id="tls-record-fragment"
+                                type="checkbox"
+                                role="switch"
+                                aria-describedby="tls-record-fragment-description"
+                                checked={settings.tlsRecordFragment === true}
+                                onChange={e => { void updateSettings({ tlsRecordFragment: e.target.checked }) }}
+                            />
+                            <span className="toggle-slider"></span>
+                        </label>
+                    </div>
+                )}
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="chain-proxy-select">Proxy Chaining / WARP Relay (Multi-Hop)</label>
+                        <span className="settings-label-description" id="chain-proxy-description">
+                            Route your selected VPN server through an entry relay (e.g., VLESS entry -&gt; WireGuard/WARP exit or double-hop chain)
+                        </span>
+                    </div>
+                    <select
+                        id="chain-proxy-select"
+                        aria-describedby="chain-proxy-description"
+                        className="form-input form-select"
+                        style={{ width: 'auto', maxWidth: '240px' }}
+                        value={settings.chainProxyProfileId || ''}
+                        onChange={e => { void updateSettings({ chainProxyProfileId: e.target.value }) }}
+                    >
+                        <option value="">Off (Direct)</option>
+                        {profiles
+                            .filter(p => p.protocol !== 'openconnect' && p.protocol !== 'ikev2' && p.id !== currentProfile?.id)
+                            .map(p => (
+                                <option key={p.id} value={p.id}>
+                                    {p.name} ({p.protocol.toUpperCase()})
+                                </option>
+                            ))}
+                    </select>
+                </div>
+            </div>
+
+            {/* Network & Security (Phase 4) */}
+            <div className="settings-section">
+                <h3 className="settings-section-title">Network &amp; Security</h3>
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="kill-switch" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Lock size={18} aria-hidden="true" />
+                            Dynamic WFP Kill Switch
+                        </label>
+                        <span className="settings-label-description" id="kill-switch-description">
+                            Blocks all non-VPN traffic at the Windows kernel firewall layer while connected (requires Administrator). Uses a dynamic WFP session so internet access automatically restores if the app exits.
+                        </span>
+                    </div>
+                    <label className="toggle">
+                        <input
+                            id="kill-switch"
+                            type="checkbox"
+                            role="switch"
+                            aria-describedby="kill-switch-description"
+                            checked={settings.killSwitch === true}
+                            onChange={e => { void updateSettings({ killSwitch: e.target.checked }) }}
+                        />
+                        <span className="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="allow-lan" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Share2 size={18} aria-hidden="true" />
+                            Allow LAN (Share VPN on Local Network)
+                        </label>
+                        <span className="settings-label-description" id="allow-lan-description">
+                            Expose an HTTP/SOCKS5 proxy on your local network so phones, TVs, and consoles can share this PC&apos;s VPN connection (Private Firewall rule auto-cleaned on disconnect).
+                        </span>
+                    </div>
+                    <label className="toggle">
+                        <input
+                            id="allow-lan"
+                            type="checkbox"
+                            role="switch"
+                            aria-describedby="allow-lan-description"
+                            checked={settings.allowLan === true}
+                            onChange={e => { void updateSettings({ allowLan: e.target.checked }) }}
+                        />
+                        <span className="toggle-slider"></span>
+                    </label>
+                </div>
+
+                {settings.allowLan && (
+                    <div style={{ background: 'var(--bg-card)', padding: '12px 14px', borderRadius: '10px', border: '1px solid var(--border-color)', marginBottom: 'var(--spacing-md)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                            <label className="form-label" htmlFor="lan-proxy-port" style={{ margin: 0 }}>LAN Proxy Port</label>
+                            <input
+                                id="lan-proxy-port"
+                                type="number"
+                                min={1024}
+                                max={65535}
+                                className="form-input"
+                                style={{ width: '110px' }}
+                                value={settings.lanProxyPort || 10808}
+                                onChange={e => {
+                                    const port = parseInt(e.target.value, 10)
+                                    if (Number.isFinite(port) && port >= 1024 && port <= 65535) {
+                                        void updateSettings({ lanProxyPort: port })
+                                    }
+                                }}
+                            />
+                            <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
+                                {lanIps.length > 0
+                                    ? lanIps.map(ip => `${ip}:${settings.lanProxyPort || 10808}`).join(' · ')
+                                    : `0.0.0.0:${settings.lanProxyPort || 10808}`}
+                            </span>
+                        </div>
+                    </div>
+                )}
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="split-tunnel-mode" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Layers size={18} aria-hidden="true" />
+                            Per-App Split Tunneling (Windows)
+                        </label>
+                        <span className="settings-label-description" id="split-tunnel-description">
+                            Route specific Windows applications directly (bypass VPN) or route only selected applications through the VPN tunnel (TUN mode).
+                        </span>
+                    </div>
+                    <select
+                        id="split-tunnel-mode"
+                        aria-describedby="split-tunnel-description"
+                        className="form-input form-select"
+                        style={{ width: 'auto' }}
+                        value={settings.splitTunnelMode || 'off'}
+                        onChange={e => {
+                            const nextMode = e.target.value as 'off' | 'exclude' | 'include'
+                            void updateSettings({ splitTunnelMode: nextMode })
+                            if (nextMode !== 'off' && runningApps.length === 0) {
+                                void refreshRunningApps()
+                            }
+                        }}
+                    >
+                        <option value="off">Off (All apps use VPN)</option>
+                        <option value="exclude">Exclude selected apps (Bypass VPN)</option>
+                        <option value="include">Include only selected apps (VPN only)</option>
+                    </select>
+                </div>
+
+                {settings.splitTunnelMode && settings.splitTunnelMode !== 'off' && (
+                    <div style={{ background: 'var(--bg-card)', padding: '14px', borderRadius: '10px', border: '1px solid var(--border-color)', marginBottom: 'var(--spacing-md)' }}>
+                        <div style={{ display: 'flex', gap: '8px', marginBottom: '10px' }}>
+                            <input
+                                type="text"
+                                className="form-input"
+                                aria-label="Application executable name or path"
+                                placeholder="e.g. chrome.exe or C:\Games\game.exe"
+                                value={customAppInput}
+                                onChange={e => setCustomAppInput(e.target.value)}
+                                onKeyDown={e => {
+                                    if (e.key === 'Enter' && customAppInput.trim()) {
+                                        e.preventDefault()
+                                        addSplitApp(customAppInput)
+                                        setCustomAppInput('')
+                                    }
+                                }}
+                            />
+                            <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => {
+                                    if (customAppInput.trim()) {
+                                        addSplitApp(customAppInput)
+                                        setCustomAppInput('')
+                                    }
+                                }}
+                            >
+                                <Plus size={14} aria-hidden="true" /> Add
+                            </button>
+                            <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => void refreshRunningApps()}
+                                disabled={loadingApps}
+                                title="Refresh running Windows processes"
+                            >
+                                <RefreshCw size={14} className={loadingApps ? 'spin-animation' : ''} aria-hidden="true" />
+                                Running Apps
+                            </button>
+                        </div>
+
+                        {(settings.splitTunnelApps || []).length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
+                                {(settings.splitTunnelApps || []).map(app => (
+                                    <span
+                                        key={app}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                            padding: '4px 10px',
+                                            borderRadius: '999px',
+                                            background: 'rgba(59,130,246,0.16)',
+                                            border: '1px solid rgba(59,130,246,0.35)',
+                                            fontSize: 12,
+                                            fontFamily: 'monospace'
+                                        }}
+                                    >
+                                        {app}
+                                        <button
+                                            type="button"
+                                            aria-label={`Remove ${app}`}
+                                            onClick={() => removeSplitApp(app)}
+                                            style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                                        >
+                                            <X size={12} aria-hidden="true" />
+                                        </button>
+                                    </span>
+                                ))}
+                            </div>
+                        )}
+
+                        {runningApps.length > 0 && (
+                            <div style={{ maxHeight: '130px', overflowY: 'auto', display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '6px', borderTop: '1px solid var(--border-color)' }}>
+                                {runningApps.map(app => {
+                                    const selected = (settings.splitTunnelApps || []).some(a => a.toLowerCase() === app.toLowerCase())
+                                    return (
+                                        <button
+                                            key={app}
+                                            type="button"
+                                            className={`btn ${selected ? 'btn-primary' : 'btn-secondary'}`}
+                                            style={{ padding: '3px 8px', fontSize: 11, fontFamily: 'monospace' }}
+                                            onClick={() => selected ? removeSplitApp(app) : addSplitApp(app)}
+                                        >
+                                            {selected ? '✓ ' : '+ '}{app}
+                                        </button>
+                                    )
+                                })}
+                            </div>
+                        )}
+                    </div>
+                )}
             </div>
 
             <div className="settings-section">
@@ -486,9 +975,48 @@ export default function SettingsScreen() {
             </div>
 
             {saveError && <p role="status" style={{ color: 'var(--warning)' }}>{saveError}</p>}
+
+            {/* Encrypted Backup & Restore (.svpn) */}
+            <div className="settings-section">
+                <h3 className="settings-section-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <KeyRound size={18} aria-hidden="true" />
+                    {t('settings.backupRestore')}
+                </h3>
+                <div style={{ background: 'var(--bg-card)', padding: '16px', borderRadius: '12px', border: '1px solid var(--border-color)' }}>
+                    <p className="settings-label-description" style={{ marginBottom: '12px', fontSize: 12 }}>
+                        {t('settings.backupDesc')}
+                    </p>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <input
+                            id="svpn-backup-password"
+                            type="password"
+                            className="form-input"
+                            style={{ flex: '1 1 220px' }}
+                            placeholder={t('settings.backupPassword')}
+                            aria-label={t('settings.backupPassword')}
+                            value={backupPassword}
+                            onChange={e => setBackupPassword(e.target.value)}
+                        />
+                        <button type="button" className="btn btn-primary" disabled={backupBusy} onClick={() => void handleExportSvpn()}>
+                            <Upload size={15} aria-hidden="true" />
+                            {t('settings.exportSvpn')}
+                        </button>
+                        <button type="button" className="btn btn-secondary" disabled={backupBusy} onClick={() => void handleImportSvpn()}>
+                            <Download size={15} aria-hidden="true" />
+                            {t('settings.importSvpn')}
+                        </button>
+                    </div>
+                    {backupStatus && (
+                        <p role="status" style={{ marginTop: '10px', marginBottom: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
+                            {backupStatus}
+                        </p>
+                    )}
+                </div>
+            </div>
+
             {/* About */}
             <div className="settings-section">
-                <h3 className="settings-section-title">About</h3>
+                <h3 className="settings-section-title">{t('settings.about')}</h3>
 
                 <div className="card">
                     <div style={{ textAlign: 'center' }}>
@@ -510,7 +1038,7 @@ export default function SettingsScreen() {
                         </div>
                         <p style={{ color: 'var(--text-muted)', marginTop: 'var(--spacing-md)', fontSize: 13 }}>
                             A premium VPN client for Windows with support for<br />
-                            VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC v5, AnyTLS, WireGuard &amp; OpenConnect.
+                            VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC v5, AnyTLS, WireGuard, IKEv2 &amp; OpenConnect.
                         </p>
                     </div>
                 </div>

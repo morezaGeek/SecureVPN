@@ -1,4 +1,11 @@
-## آخرین انتشار Windows 2.0.53، 2026-12-25
+## آخرین انتشار Windows 2.0.55 و Android 1.1.24 (فاز ۱ + فیکس قفل VPN/Proxy)، 2026-12-25
+
+- **Windows `v2.0.55` (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `d5685492d8147efccd7fba047b26949fb6e1f32a`، تگ `v2.0.55`. [ریلیز عمومی v2.0.55](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.55)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.55/SecureVPN-v2.0.55-Setup.exe)، `49,430,585` بایت. SHA256: `6a85afa0379b5123a94cab2193a5315a6228508ab8f5e84d8c804ba0b26b98ca`. قفل‌شدن کامل سوییچ **VPN / Proxy** هنگام اتصال و ایمن‌سازی teardown هنگام قطع، همراه با تمامی قابلیت‌های فاز ۱ از `v2.0.54`.
+- **Windows `v2.0.54` (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `8621849`، تگ `v2.0.54`. [ریلیز عمومی v2.0.54](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.54)؛ `SecureVPN-v2.0.54-Setup.exe` (`49,418,845` بایت، SHA256: `45ebfae62071a06e12e687965d10d454d20c45112a1b550b6c9e39a4be9d8370`).
+- **Android `v1.1.24` (`morezaGeek/SecureVPN-Android`، شاخهٔ `main`):** کامیت `e0368532615b188135569ea5ff30ddcda635f243`، تگ `v1.1.24` (`versionCode = 29`). [ریلیز عمومی v1.1.24](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.24) شامل ۴ فایل APK هم‌تراز 16KB (`arm64-v8a`: `43,458,401` بایت، `armeabi-v7a`: `44,591,317` بایت، `x86`: `47,689,005` بایت، `x86_64`: `46,400,881` بایت) و `SHA256SUMS.txt` (`f9adef3af187279dd77c27548313c155cbedc1ff7e4bdbf57b6461f4abc6b368`).
+- **Google Play Internal Testing AAB آماده (`29 / 1.1.24`):** باندل `SecureVPN-Play-1.1.24/SecureVPN-1.1.24-play.aab` (`164,193,938` بایت، SHA256: `3b1462916f1fb9a77e134c9ff8deca2bf64d7b8ee99b7fee1c02d405e1f5dd78`، هم‌تراز 16KB، `-PplayInternalBuild=true`).
+
+## انتشار پیشین Windows 2.0.53، 2026-12-25
 
 - **Windows (`morezaGeek/SecureVPN`، شاخهٔ `main`):** کامیت `d893513977fc7782497a24526e8f64d528053020`، تگ `v2.0.53`. [ریلیز عمومی v2.0.53](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.53)؛ [نصاب Windows x64](https://github.com/morezaGeek/SecureVPN/releases/download/v2.0.53/SecureVPN-v2.0.53-Setup.exe)، `48,492,032` بایت. SHA256: `431a9baa3c25752c597574531c9e504ff7794c15a449b0a16d7e2c7163db66cf`. شامل انتخابگر هماهنگ **VPN / System Proxy (`127.0.0.1:2080`)** در سایدبار و صفحه اصلی با پشتیبان‌گیری و بازگردانی خودکار تنظیمات پروکسی ویندوز هنگام قطع یا بستن برنامه و نمایش دقیق نسخه روی دکمه آپدیت سایدبار.
 

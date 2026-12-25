@@ -49,9 +49,9 @@ export default function HomeScreen() {
     const dragStateRef = useRef<{ pointerId: number; startX: number; baseOffset: number; moved: boolean } | null>(null)
     const suppressClickRef = useRef(false)
 
-    // Check if current profile is V2ray protocol
+    // Check if current profile is a sing-box/Xray protocol supporting tunnel latency
     const isV2rayProtocol = currentProfile?.protocol &&
-        ['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2'].includes(currentProfile.protocol)
+        ['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'tuic', 'anytls', 'wireguard'].includes(currentProfile.protocol)
 
     // The service owns session time; switching tabs must not create a new clock.
     const elapsedTime = connectionState === 'connected' ? stats.connectedTime : 0

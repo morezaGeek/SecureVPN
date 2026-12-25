@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useVpn } from '../context/VpnContext'
 import { useTheme } from '../context/ThemeContext'
-import { Sun, Moon, Bell, Shield, Globe, Network, Check, Save, Cpu } from 'lucide-react'
+import { Sun, Moon, Bell, Shield, ShieldAlert, Ban, Globe, Network, Check, Save, Cpu } from 'lucide-react'
 import UpdateButton from '../components/UpdateButton'
 import CoreUpdatesPanel from '../components/CoreUpdatesPanel'
 import IranRulesPanel from '../components/IranRulesPanel'
@@ -182,8 +182,8 @@ export default function SettingsScreen() {
                         </label>
                         <span className="settings-label-description" id="vpn-core-description">
                             <b>Auto (Recommended)</b>: Uses Xray-core for XHTTP and sing-box for all other protocols.<br />
-                            <b>sing-box ({coreVersions.singbox || '1.14.10-lx.60'})</b>: Native single-core TUN for all V2Ray &amp; Hysteria2 links.<br />
-                            <b>Xray-core ({coreVersions.xray || '26.12.22'})</b>: Uses Xray for VLESS/VMess/Trojan/SS with sing-box WinTun bridge (Hysteria2 stays on sing-box).
+                            <b>sing-box ({coreVersions.singbox || '1.14.10-lx.60'})</b>: Native single-core TUN for V2Ray, Hysteria2, TUIC v5, AnyTLS &amp; WireGuard.<br />
+                            <b>Xray-core ({coreVersions.xray || '26.12.22'})</b>: Uses Xray for VLESS/VMess/Trojan/SS/WireGuard with sing-box WinTun bridge (Hysteria2/TUIC/AnyTLS stay on sing-box).
                         </span>
                     </div>
                     <select
@@ -224,6 +224,52 @@ export default function SettingsScreen() {
                                     bypassPrivateIps: val
                                 })
                             }}
+                        />
+                        <span className="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="block-ads" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Ban size={18} aria-hidden="true" />
+                            Block Ads &amp; Trackers
+                        </label>
+                        <span className="settings-label-description" id="block-ads-description">
+                            Reject global and Iranian advertising domains and ad-server IPs at both DNS and routing layers
+                        </span>
+                    </div>
+                    <label className="toggle">
+                        <input
+                            id="block-ads"
+                            type="checkbox"
+                            role="switch"
+                            aria-describedby="block-ads-description"
+                            checked={settings.blockAds === true}
+                            onChange={e => { void updateSettings({ blockAds: e.target.checked }) }}
+                        />
+                        <span className="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div className="settings-row">
+                    <div className="settings-label">
+                        <label className="settings-label-text" htmlFor="block-malware" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <ShieldAlert size={18} aria-hidden="true" />
+                            Block Malware, Phishing &amp; Cryptominers
+                        </label>
+                        <span className="settings-label-description" id="block-malware-description">
+                            Reject known phishing, malware, and cryptominer domains and IPs automatically
+                        </span>
+                    </div>
+                    <label className="toggle">
+                        <input
+                            id="block-malware"
+                            type="checkbox"
+                            role="switch"
+                            aria-describedby="block-malware-description"
+                            checked={settings.blockMalware === true}
+                            onChange={e => { void updateSettings({ blockMalware: e.target.checked }) }}
                         />
                         <span className="toggle-slider"></span>
                     </label>
@@ -464,7 +510,7 @@ export default function SettingsScreen() {
                         </div>
                         <p style={{ color: 'var(--text-muted)', marginTop: 'var(--spacing-md)', fontSize: 13 }}>
                             A premium VPN client for Windows with support for<br />
-                            OpenConnect, V2Ray (VLESS/VMess), and SoftEther protocols.
+                            VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC v5, AnyTLS, WireGuard &amp; OpenConnect.
                         </p>
                     </div>
                 </div>

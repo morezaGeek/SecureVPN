@@ -8,7 +8,7 @@ import SettingsScreen from '../src/screens/SettingsScreen'
 import { ThemeProvider } from '../src/context/ThemeContext'
 import { UpdateProvider } from '../src/context/UpdateContext'
 import UpdateButton from '../src/components/UpdateButton'
-import { parseShareLink, parseSubscriptionData, generateShareLink } from '../src/utils/linkParser'
+import { parseShareLink, parseSubscriptionData, generateShareLink, parseImportPayload, parseWireGuardConf } from '../src/utils/linkParser'
 import { pingTone, sortProfilesByPing } from '../src/utils/profilePresentation'
 import { detectCountryCode, stripFlagEmojis } from '../src/utils/flags'
 import { effectiveXhttpMode, withEffectiveXhttpMode } from '../src/types'
@@ -50,6 +50,88 @@ async function run(){
  const gecko=parseShareLink('hysteria2://p%3A%40ss@example.com:443?obfs=gecko&obfs-password=test&minPacketSize=600&maxPacketSize=1300#Test')!;
  assert.equal(gecko.config.uuid,'p:@ss');assert.equal(gecko.config.hysteriaObfsMinPacketSize,600);
  assert.deepEqual(parseShareLink(generateShareLink('hysteria2',gecko.name,gecko.config)),gecko);
+ // Phase 1 protocols: hy2:// (+ mport, pinSHA256), tuic://, anytls://, wireguard://, .conf, sing-box JSON, Clash YAML
+ const hy2 = parseShareLink('hy2://user:pass@hy.example.com:443?mport=2000-3000&sni=hy.example.com&obfs=salamander&obfs-password=obfs1&pinSHA256=sha256%2F47DEQpj8HBSa%2B%2FTImW%2B5JCeuQeRkm5NMpJWZG3hSuFU%3D&insecure=1#HY2-DE')!;
+ assert.equal(hy2.protocol, 'hysteria2');
+ assert.equal(hy2.config.uuid, 'user:pass');
+ assert.equal(hy2.config.hysteriaMport, '2000-3000');
+ assert.equal(hy2.config.hysteriaPinSha256, 'sha256/47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=');
+ assert.deepEqual(parseShareLink(generateShareLink('hysteria2', hy2.name, hy2.config)), hy2);
+
+ const tuic = parseShareLink('tuic://00000000-0000-4000-8000-000000000010:tuicpw@tuic.example.com:8443?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=tuic.example.com&zero_rtt_handshake=1&heartbeat=10s&allow_insecure=1#TUIC-NL')!;
+ assert.equal(tuic.protocol, 'tuic');
+ assert.equal(tuic.config.tuicPassword, 'tuicpw');
+ assert.equal(tuic.config.congestionControl, 'bbr');
+ assert.equal(tuic.config.zeroRttHandshake, true);
+ assert.equal(tuic.config.heartbeat, '10s');
+ assert.deepEqual(parseShareLink(generateShareLink('tuic', tuic.name, tuic.config)), tuic);
+
+ const anytls = parseShareLink('anytls://anypw@any.example.com:443?sni=any.example.com&fp=chrome&alpn=h2,http/1.1&idle_session_check_interval=30s&idle_session_timeout=45s&min_idle_session=2#AnyTLS-FR')!;
+ assert.equal(anytls.protocol, 'anytls');
+ assert.equal(anytls.config.uuid, 'anypw');
+ assert.equal(anytls.config.idleSessionTimeout, '45s');
+ assert.equal(anytls.config.minIdleSession, 2);
+ assert.deepEqual(parseShareLink(generateShareLink('anytls', anytls.name, anytls.config)), anytls);
+
+ const wgUri = parseShareLink('wg://gA8Q2sL9zT4nV7bC1xE6rM0wK5jH3pF8yD2uN4vB9mQ%3D@162.159.192.1:2408?publickey=bF3kM9pW2xL7vN4qT8rH1cJ5yD6sA0eG3uZ8wB2nK4Y%3D&address=172.16.0.2/32,2606:4700::2/128&mtu=1280&reserved=12,34,56&keepalive=25#WARP-1')!;
+ assert.equal(wgUri.protocol, 'wireguard');
+ assert.deepEqual(wgUri.config.wgReserved, [12, 34, 56]);
+ assert.equal(wgUri.config.wgMtu, 1280);
+ assert.equal(wgUri.config.wgKeepalive, 25);
+ assert.deepEqual(parseShareLink(generateShareLink('wireguard', wgUri.name, wgUri.config)), wgUri);
+
+ const wgConf = parseWireGuardConf(`[Interface]
+PrivateKey = gA8Q2sL9zT4nV7bC1xE6rM0wK5jH3pF8yD2uN4vB9mQ=
+Address = 172.16.0.2/32, 2606:4700:110::2/128
+MTU = 1280
+# reserved = 10, 20, 30
+[Peer]
+PublicKey = bF3kM9pW2xL7vN4qT8rH1cJ5yD6sA0eG3uZ8wB2nK4Y=
+Endpoint = 162.159.192.1:2408
+PersistentKeepalive = 25`, 'MyWARP')!;
+ assert.equal(wgConf.name, 'MyWARP');
+ assert.equal(wgConf.protocol, 'wireguard');
+ assert.deepEqual(wgConf.config.wgReserved, [10, 20, 30]);
+ assert.equal(wgConf.config.port, 2408);
+
+ const sbSubJson = JSON.stringify({
+  endpoints: [{ type: 'wireguard', tag: 'WG-SB', private_key: 'privK=', address: ['172.16.0.2/32'], mtu: 1280, peers: [{ address: '162.159.192.1', port: 2408, public_key: 'pubK=', reserved: [1, 2, 3] }] }],
+  outbounds: [
+   { type: 'direct', tag: 'direct' },
+   { type: 'tuic', tag: 'TUIC-SB', server: '192.0.2.20', server_port: 8443, uuid: 'u1', password: 'p1', congestion_control: 'bbr', tls: { enabled: true, server_name: 't.example.com', alpn: ['h3'] } },
+   { type: 'anytls', tag: 'ANY-SB', server: '192.0.2.21', server_port: 443, password: 'ap', tls: { enabled: true, server_name: 'a.example.com' } }
+  ]
+ });
+ const sbParsed = parseSubscriptionData(sbSubJson, {}, 'https://sub.example.com/sb').links;
+ assert.deepEqual(sbParsed.map(x => `${x.protocol}:${x.name}`), ['wireguard:WG-SB', 'tuic:TUIC-SB', 'anytls:ANY-SB']);
+
+ const clashYaml = `proxies:
+  - { name: "Flow-VLESS", type: vless, server: 192.0.2.30, port: 443, uuid: "00000000-0000-4000-8000-000000000099", tls: true, servername: v.example.com, network: ws, ws-opts: { path: /ws, headers: { Host: v.example.com } } }
+  - name: "Block-HY2"
+    type: hysteria2
+    server: 192.0.2.31
+    port: 443
+    ports: 2000-3000
+    password: secret
+    sni: hy.example.com
+    skip-cert-verify: true
+  - name: "Block-WG"
+    type: wireguard
+    server: 162.159.192.1
+    port: 2408
+    ip: 172.16.0.2
+    private-key: privK=
+    public-key: pubK=
+    reserved: [7, 8, 9]
+proxy-groups:
+  - name: Auto
+    type: url-test
+`;
+ const clashParsed = parseSubscriptionData(clashYaml, {}, 'https://sub.example.com/clash.yaml').links;
+ assert.deepEqual(clashParsed.map(x => `${x.protocol}:${x.name}`), ['vless:Flow-VLESS', 'hysteria2:Block-HY2', 'wireguard:Block-WG']);
+ assert.equal(clashParsed[1].config.hysteriaMport, '2000-3000');
+ assert.deepEqual(clashParsed[2].config.wgReserved, [7, 8, 9]);
+ assert.equal(parseImportPayload(btoa(`${generateShareLink('tuic', tuic.name, tuic.config)}\n${generateShareLink('anytls', anytls.name, anytls.config)}`)).length, 2, 'Base64 multi-protocol URI list parses');
  const unicodeName = 'سرور آزمایشی 🇩🇪';
  const vmess = generateShareLink('vmess', unicodeName, { uuid: 'synthetic-id', address: 'example.com', port: 443, transport: 'tcp', security: 'tls' });
  assert.equal(parseShareLink(vmess)?.name, unicodeName);
@@ -362,11 +444,25 @@ async function run(){
  assert.equal(rulesInstallCalls, 1);
  await flush(() => rulesProgressCb?.({ completed: 6, total: 12, currentFile: 'geosite-category-gov-ir.srs', phase: 'downloading' }));
  assert.ok(text(app.toJSON()).includes('Downloading 6/12'));
- await flush(() => rulesInstallPending.shift()!({ version: '202612240900', updatedAt: '2026-12-24T09:00:00Z', fileCount: 12, totalBytes: 245760 }));
+ await flush(() => rulesInstallPending.shift()!({ version: '202612240900', updatedAt: '2026-12-24T09:00:00Z', fileCount: 18, totalBytes: 1245760 }));
  const afterRulesUpdate = text(app.toJSON());
- assert.ok(afterRulesUpdate.includes('Iran routing rules updated to 202612240900'));
+ assert.ok(afterRulesUpdate.includes('Routing & security rules updated to 202612240900'));
  assert.ok(afterRulesUpdate.includes('202612240900'));
+ // AdBlock & Malware/Phishing switches persist and live-apply when connected.
+ let adBlockPayloads: any[] = [];
+ (api as any).connect = async (p: any) => { adBlockPayloads.push(p); return { success: true }; };
+ await flush(() => vpnListener({ status: 'connected', profile: fixtures[0] }));
+ const blockAdsToggle = app.root.findByProps({ id: 'block-ads' });
+ const blockMalwareToggle = app.root.findByProps({ id: 'block-malware' });
+ assert.equal(blockAdsToggle.props.checked, false);
+ assert.equal(blockMalwareToggle.props.checked, false);
+ await flush(() => blockAdsToggle.props.onChange({ target: { checked: true } }));
+ await flush(() => blockMalwareToggle.props.onChange({ target: { checked: true } }));
+ assert.equal(adBlockPayloads.at(-1).blockAds, true, 'Enabling Block Ads applies blockAds=true to live connection');
+ assert.equal(adBlockPayloads.at(-1).blockMalware, true, 'Enabling Block Malware applies blockMalware=true to live connection');
+ assert.equal(JSON.parse(storage.get('vpn-settings')!).blockAds, true);
+ assert.equal(JSON.parse(storage.get('vpn-settings')!).blockMalware, true);
  await flush(() => app.unmount());
- console.log('PASS: ping workflows, persistence, bypass save deduplication/serialization/focus, sidebar update, synced sidebar quick-connect, core updates, and Iran routing rules')
+ console.log('PASS: ping workflows, persistence, Phase 1 protocols/parsers/AdBlock, bypass save, sidebar quick-connect, core updates, and routing rules')
 }
 run().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1)})

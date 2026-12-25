@@ -53,7 +53,7 @@ export default function TunnelDnsSettings() {
                 <input id="tunnel-doh-url" className="form-input" type="url" spellCheck={false}
                     value={url} onChange={event => editUrl(event.target.value)}
                     aria-invalid={Boolean(error)} aria-describedby="tunnel-doh-help" />
-                <p id="tunnel-doh-help" className="settings-label-description">V2Ray and Hysteria2 use this resolver through the tunnel.</p>
+                <p id="tunnel-doh-help" className="settings-label-description">V2Ray, Hysteria2, TUIC, AnyTLS, and WireGuard use this resolver through the tunnel.</p>
                 <label className="tunnel-dns-option">
                     <input type="checkbox" checked={fakeIp} onChange={event => { setFakeIp(event.target.checked); setSaved(false) }} />
                     <span>FakeIP <small className="settings-label-description">Use synthetic IPv4 addresses.</small></span>

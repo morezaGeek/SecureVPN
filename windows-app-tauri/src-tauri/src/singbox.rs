@@ -101,6 +101,227 @@ fn unescape_percent_encoding(s: &str) -> String {
     res
 }
 
+pub fn is_singbox_protocol(protocol: &str) -> bool {
+    matches!(
+        protocol,
+        "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria2" | "tuic" | "anytls" | "wireguard"
+    )
+}
+
+fn decode_base64_small(input: &str) -> Option<Vec<u8>> {
+    let mut vals: Vec<u8> = Vec::with_capacity(input.len());
+    for b in input.trim().bytes() {
+        if b == b'=' {
+            continue;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < vals.len() {
+        out.push((vals[i] << 2) | (vals[i + 1] >> 4));
+        if i + 2 < vals.len() {
+            out.push((vals[i + 1] << 4) | (vals[i + 2] >> 2));
+        }
+        if i + 3 < vals.len() {
+            out.push((vals[i + 2] << 6) | vals[i + 3]);
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
+fn parse_wireguard_reserved(val: Option<&Value>) -> Option<Vec<u8>> {
+    let val = val?;
+    if let Some(arr) = val.as_array() {
+        let bytes: Vec<u8> = arr
+            .iter()
+            .filter_map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+            .collect();
+        if bytes.len() == 3 {
+            return Some(bytes);
+        }
+    } else if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let nums: Vec<u8> = trimmed
+            .split(',')
+            .filter_map(|part| part.trim().parse::<u8>().ok())
+            .collect();
+        if nums.len() == 3 {
+            return Some(nums);
+        }
+        if let Some(decoded) = decode_base64_small(trimmed) {
+            if decoded.len() == 3 {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
+fn parse_wireguard_addresses(cfg: &Value, prefer_ipv6: bool) -> Vec<String> {
+    let mut raw: Vec<String> = Vec::new();
+    if let Some(arr) = cfg.get("wgAddress").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                for piece in s.split(',') {
+                    let t = piece.trim();
+                    if !t.is_empty() {
+                        raw.push(t.to_string());
+                    }
+                }
+            }
+        }
+    } else if let Some(s) = cfg.get("wgAddress").and_then(Value::as_str) {
+        for piece in s.split(',') {
+            let t = piece.trim();
+            if !t.is_empty() {
+                raw.push(t.to_string());
+            }
+        }
+    }
+    let normalized: Vec<String> = raw
+        .into_iter()
+        .filter(|addr| prefer_ipv6 || !addr.contains(':'))
+        .map(|addr| {
+            if addr.contains('/') {
+                addr
+            } else if addr.contains(':') {
+                format!("{addr}/128")
+            } else {
+                format!("{addr}/32")
+            }
+        })
+        .collect();
+    if normalized.is_empty() {
+        vec!["172.16.0.2/32".to_string()]
+    } else {
+        normalized
+    }
+}
+
+pub async fn build_wireguard_endpoint(
+    profile: &Value,
+    tag: &str,
+    resolve_server: bool,
+    prefer_ipv6: bool,
+) -> Result<(String, String, Value), String> {
+    let raw_server_address = profile
+        .get("serverAddress")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().trim_matches(['[', ']']))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("127.0.0.1");
+    let port = profile.get("port").and_then(Value::as_u64).unwrap_or(51820);
+    let cfg = profile.get("singboxConfig").cloned().unwrap_or_else(|| json!({}));
+
+    let server_ip = if resolve_server {
+        resolve_hostname_to_ip(raw_server_address).await
+    } else {
+        raw_server_address.to_owned()
+    };
+
+    let private_key = cfg
+        .get("wgPrivateKey")
+        .or_else(|| cfg.get("uuid"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "WireGuard profile is missing private key".to_string())?;
+    let public_key = cfg
+        .get("wgPublicKey")
+        .or_else(|| cfg.get("publicKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "WireGuard profile is missing peer public key".to_string())?;
+
+    let addresses = parse_wireguard_addresses(&cfg, prefer_ipv6);
+    let mtu = cfg
+        .get("wgMtu")
+        .and_then(Value::as_u64)
+        .filter(|&m| (1280..=1500).contains(&m))
+        .unwrap_or(1408);
+
+    let mut allowed_ips = vec!["0.0.0.0/0"];
+    if prefer_ipv6 {
+        allowed_ips.push("::/0");
+    }
+
+    let mut peer = json!({
+        "address": server_ip,
+        "port": port,
+        "public_key": public_key,
+        "allowed_ips": allowed_ips
+    });
+    if let Some(psk) = cfg
+        .get("wgPresharedKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        peer["pre_shared_key"] = json!(psk);
+    }
+    if let Some(keepalive) = cfg
+        .get("wgKeepalive")
+        .and_then(Value::as_u64)
+        .filter(|&k| k > 0 && k <= 65535)
+    {
+        peer["persistent_keepalive_interval"] = json!(keepalive);
+    }
+    if let Some(reserved) = parse_wireguard_reserved(cfg.get("wgReserved")) {
+        peer["reserved"] = json!(reserved);
+    }
+
+    let endpoint = json!({
+        "type": "wireguard",
+        "tag": tag,
+        "system": false,
+        "mtu": mtu,
+        "address": addresses,
+        "private_key": private_key,
+        "peers": [peer]
+    });
+
+    Ok((raw_server_address.to_string(), server_ip, endpoint))
+}
+
+fn parse_hysteria_mport(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .filter_map(|part| {
+            let p = part.trim();
+            if p.is_empty() {
+                return None;
+            }
+            if let Some((a, b)) = p.split_once('-').or_else(|| p.split_once(':')) {
+                let start: u16 = a.trim().parse().ok()?;
+                let end: u16 = b.trim().parse().ok()?;
+                if start > 0 && start <= end {
+                    return Some(format!("{start}:{end}"));
+                }
+                return None;
+            }
+            let single: u16 = p.parse().ok()?;
+            if single > 0 {
+                Some(format!("{single}:{single}"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 pub async fn build_singbox_outbound(profile: &Value) -> Result<(String, String, Value), String> {
     build_singbox_outbound_with_tag(profile, "proxy").await
 }
@@ -147,9 +368,19 @@ async fn build_outbound(profile: &Value, tag: &str, resolve_server: bool) -> Res
                 "type": "hysteria2",
                 "tag": tag,
                 "server": server_ip,
-                "server_port": port,
                 "password": uuid
             });
+            let mport_ranges = singbox_cfg
+                .get("hysteriaMport")
+                .and_then(Value::as_str)
+                .map(parse_hysteria_mport)
+                .unwrap_or_default();
+            if !mport_ranges.is_empty() {
+                o["server_ports"] = json!(mport_ranges);
+                o["hop_interval"] = json!("30s");
+            } else {
+                o["server_port"] = json!(port);
+            }
             if let Some(obfs) = singbox_cfg.get("hysteriaObfs").and_then(|v| v.as_str()) {
                 if obfs == "salamander" || obfs == "gecko" {
                     let obfs_pw = singbox_cfg.get("hysteriaObfsPassword").and_then(|v| v.as_str()).unwrap_or("");
@@ -167,6 +398,72 @@ async fn build_outbound(profile: &Value, tag: &str, resolve_server: bool) -> Res
                 }
             }
             o
+        }
+        "tuic" => {
+            let tuic_password = singbox_cfg
+                .get("tuicPassword")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let congestion = singbox_cfg
+                .get("congestionControl")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| matches!(*s, "cubic" | "new_reno" | "bbr"))
+                .unwrap_or("bbr");
+            let udp_relay = singbox_cfg
+                .get("udpRelayMode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| matches!(*s, "native" | "quic"))
+                .unwrap_or("native");
+            let mut o = json!({
+                "type": "tuic",
+                "tag": tag,
+                "server": server_ip,
+                "server_port": port,
+                "uuid": uuid,
+                "password": tuic_password,
+                "congestion_control": congestion,
+                "udp_relay_mode": udp_relay,
+                "zero_rtt_handshake": singbox_cfg.get("zeroRttHandshake").and_then(Value::as_bool).unwrap_or(false)
+            });
+            if let Some(hb) = singbox_cfg
+                .get("heartbeat")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                o["heartbeat"] = json!(hb);
+            }
+            o
+        }
+        "anytls" => {
+            let check_interval = singbox_cfg
+                .get("idleSessionCheckInterval")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("30s");
+            let idle_timeout = singbox_cfg
+                .get("idleSessionTimeout")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("30s");
+            let min_idle = singbox_cfg
+                .get("minIdleSession")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            json!({
+                "type": "anytls",
+                "tag": tag,
+                "server": server_ip,
+                "server_port": port,
+                "password": uuid,
+                "idle_session_check_interval": check_interval,
+                "idle_session_timeout": idle_timeout,
+                "min_idle_session": min_idle
+            })
         }
         "vless" => {
             let mut o = json!({
@@ -218,22 +515,27 @@ async fn build_outbound(profile: &Value, tag: &str, resolve_server: bool) -> Res
         _ => return Err(format!("Unsupported singbox protocol: {}", protocol)),
     };
 
-    // TLS / Reality config
-    if security == "tls" || security == "reality" {
+    // TLS / Reality config (QUIC-based protocols like hysteria2/tuic and anytls always require TLS)
+    let effective_security = if matches!(protocol, "hysteria2" | "tuic" | "anytls") && security == "none" {
+        "tls"
+    } else {
+        security
+    };
+    if effective_security == "tls" || effective_security == "reality" {
         let mut tls_obj = json!({
             "enabled": true,
             "server_name": sni,
         });
 
-        // Hysteria2 is QUIC-based and does not support uTLS
-        if protocol != "hysteria2" {
+        // Hysteria2 and TUIC are QUIC-based and do not support uTLS
+        if protocol != "hysteria2" && protocol != "tuic" {
             tls_obj["utls"] = json!({
                 "enabled": true,
                 "fingerprint": fingerprint
             });
         }
 
-        if security == "tls" {
+        if effective_security == "tls" {
             if let Some((name, _)) = ech_resolver(&singbox_cfg)? {
                 tls_obj["ech"] = json!({ "enabled": true, "query_server_name": name });
             }
@@ -245,9 +547,11 @@ async fn build_outbound(profile: &Value, tag: &str, resolve_server: bool) -> Res
                 }).collect())
                 .filter(|v: &Vec<String>| !v.is_empty());
 
-            let alpn = if transport == "ws" || transport == "httpupgrade" {
-                // WebSocket and HttpUpgrade MUST negotiate HTTP/1.1!
-                // Reverse proxies / CDNs (especially Cloudflare) reject or reset WebSocket if HTTP/2 is negotiated.
+            let alpn = if protocol == "tuic" {
+                custom_alpn.unwrap_or_else(|| vec!["h3".to_string()])
+            } else if protocol == "hysteria2" || protocol == "anytls" {
+                custom_alpn.unwrap_or_default()
+            } else if transport == "ws" || transport == "httpupgrade" {
                 vec!["http/1.1".to_string()]
             } else if transport == "xhttp" || transport == "grpc" {
                 custom_alpn.unwrap_or_else(|| vec!["h2".to_string()])
@@ -256,10 +560,12 @@ async fn build_outbound(profile: &Value, tag: &str, resolve_server: bool) -> Res
             } else {
                 vec!["h2".to_string(), "http/1.1".to_string()]
             };
-            tls_obj["alpn"] = json!(alpn);
+            if !alpn.is_empty() {
+                tls_obj["alpn"] = json!(alpn);
+            }
         }
 
-        if security == "reality" {
+        if effective_security == "reality" {
             if let Some(pub_key) = singbox_cfg.get("publicKey").and_then(|v| v.as_str()) {
                 tls_obj["reality"] = json!({
                     "enabled": true,
@@ -272,6 +578,24 @@ async fn build_outbound(profile: &Value, tag: &str, resolve_server: bool) -> Res
         if singbox_cfg.get("insecure").and_then(|v| v.as_bool()).unwrap_or(false)
             || singbox_cfg.get("allowInsecure").and_then(|v| v.as_bool()).unwrap_or(false) {
             tls_obj["insecure"] = json!(true);
+        }
+
+        if let Some(raw_pin) = singbox_cfg
+            .get("hysteriaPinSha256")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let stripped = raw_pin
+                .strip_prefix("sha256/")
+                .or_else(|| raw_pin.strip_prefix("SHA256/"))
+                .or_else(|| raw_pin.strip_prefix("sha256:"))
+                .or_else(|| raw_pin.strip_prefix("SHA256:"))
+                .unwrap_or(raw_pin)
+                .trim();
+            if decode_base64_small(stripped).is_some_and(|b| b.len() == 32) {
+                tls_obj["certificate_public_key_sha256"] = json!([stripped]);
+            }
         }
 
         outbound["tls"] = tls_obj;
@@ -439,13 +763,14 @@ pub async fn build_singbox_batch_test_config(
     base_port: u16,
 ) -> Result<Vec<(String, u16)>, String> {
     let mut outbounds = Vec::new();
+    let mut endpoints = Vec::new();
     let mut inbounds = Vec::new();
     let mut route_rules = Vec::new();
     let mut port_map = Vec::new();
 
     for (i, p) in profiles.iter().enumerate() {
         let protocol = p.get("protocol").and_then(|v| v.as_str()).unwrap_or("");
-        if !["vless", "vmess", "trojan", "shadowsocks", "hysteria2"].contains(&protocol) {
+        if !is_singbox_protocol(protocol) {
             continue;
         }
 
@@ -454,8 +779,14 @@ pub async fn build_singbox_batch_test_config(
         let in_tag = format!("in-{}", i);
         let port = base_port + port_map.len() as u16;
 
-        match build_outbound(p, &tag, false).await {
-            Ok((_raw_addr, _server_ip, outbound)) => {
+        let build_res = if protocol == "wireguard" {
+            build_wireguard_endpoint(p, &tag, false, false).await.map(|(r, ip, ep)| (r, ip, ep, true))
+        } else {
+            build_outbound(p, &tag, false).await.map(|(r, ip, out)| (r, ip, out, false))
+        };
+
+        match build_res {
+            Ok((_raw_addr, _server_ip, node, is_endpoint)) => {
                 inbounds.push(json!({
                     "type": "mixed",
                     "tag": in_tag,
@@ -468,16 +799,20 @@ pub async fn build_singbox_batch_test_config(
                     "outbound": tag
                 }));
 
-                outbounds.push(outbound);
+                if is_endpoint {
+                    endpoints.push(node);
+                } else {
+                    outbounds.push(node);
+                }
                 port_map.push((id, port));
             }
             Err(e) => {
-                eprintln!("[BatchTestConfig] Failed to build outbound for profile {}: {}", id, e);
+                eprintln!("[BatchTestConfig] Failed to build node for profile {}: {}", id, e);
             }
         }
     }
 
-    if outbounds.is_empty() {
+    if outbounds.is_empty() && endpoints.is_empty() {
         return Err("No valid sing-box profiles to test".into());
     }
 
@@ -507,6 +842,9 @@ pub async fn build_singbox_batch_test_config(
             "final": "direct"
         }
     });
+    if !endpoints.is_empty() {
+        full_config["endpoints"] = json!(endpoints);
+    }
 
     configure_ech_dns(&mut full_config, profiles)?;
     let config_str = serde_json::to_string_pretty(&full_config).map_err(|e| e.to_string())?;
@@ -609,7 +947,8 @@ pub async fn build_singbox_config_with_rules(
     let is_proxy_mode = profile.get("connectionMode").and_then(Value::as_str) == Some("proxy");
     let use_fake_ip = !is_proxy_mode && profile.get("tunnelDnsFakeIp").and_then(Value::as_bool).unwrap_or(false);
     let is_xray_bridge = xray_upstream.is_some();
-    let (raw_server_address, server_ip, outbound, extra_download_target) =
+    let protocol = profile.get("protocol").and_then(Value::as_str).unwrap_or("vless");
+    let (raw_server_address, server_ip, outbound_opt, endpoint_opt, extra_download_target) =
         if let Some((raw_addr, ip, socks_port, extra_dl)) = xray_upstream {
             let socks_outbound = json!({
                 "type": "socks",
@@ -618,10 +957,13 @@ pub async fn build_singbox_config_with_rules(
                 "server_port": socks_port,
                 "version": "5"
             });
-            (raw_addr, ip, socks_outbound, extra_dl)
+            (raw_addr, ip, Some(socks_outbound), None, extra_dl)
+        } else if protocol == "wireguard" {
+            let (raw_addr, ip, ep) = build_wireguard_endpoint(profile, "proxy", true, prefer_ipv6).await?;
+            (raw_addr, ip, None, Some(ep), None)
         } else {
             let (raw_addr, ip, out) = build_singbox_outbound(profile).await?;
-            (raw_addr, ip, out, None)
+            (raw_addr, ip, Some(out), None, None)
         };
     if !prefer_ipv6 {
         if server_ip.parse::<std::net::Ipv6Addr>().is_ok() {
@@ -639,6 +981,13 @@ pub async fn build_singbox_config_with_rules(
 
     let bypass_iran_routes = profile.get("bypassIranRoutes").and_then(|v| v.as_bool())
         .or_else(|| singbox_cfg.get("bypassIranRoutes").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+
+    let block_ads = profile.get("blockAds").and_then(|v| v.as_bool())
+        .or_else(|| singbox_cfg.get("blockAds").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+    let block_malware = profile.get("blockMalware").and_then(|v| v.as_bool())
+        .or_else(|| singbox_cfg.get("blockMalware").and_then(|v| v.as_bool()))
         .unwrap_or(false);
 
     let mut custom_domains: Vec<String> = Vec::new();
@@ -736,13 +1085,28 @@ pub async fn build_singbox_config_with_rules(
         }));
     }
 
-    let active_rules_dir = if bypass_iran_routes {
+    let active_rules_dir = if bypass_iran_routes || block_ads || block_malware {
         explicit_rules_dir
             .filter(|d| crate::rules_updater::dir_has_complete_valid_rules(d))
             .or_else(|| crate::rules_updater::resolve_active_rules_dir(None).map(|(p, _)| p))
     } else {
         None
     };
+
+    if active_rules_dir.is_some() {
+        if block_ads {
+            dns_rules.push(json!({
+                "rule_set": crate::rules_updater::ADS_DOMAIN_RULE_TAGS,
+                "action": "reject"
+            }));
+        }
+        if block_malware {
+            dns_rules.push(json!({
+                "rule_set": crate::rules_updater::MALWARE_DOMAIN_RULE_TAGS,
+                "action": "reject"
+            }));
+        }
+    }
 
     if bypass_iran_routes {
         if active_rules_dir.is_some() {
@@ -857,6 +1221,21 @@ pub async fn build_singbox_config_with_rules(
         }));
     }
 
+    if active_rules_dir.is_some() {
+        if block_ads {
+            route_rules.push(json!({
+                "rule_set": crate::rules_updater::ADS_DOMAIN_RULE_TAGS,
+                "action": "reject"
+            }));
+        }
+        if block_malware {
+            route_rules.push(json!({
+                "rule_set": crate::rules_updater::MALWARE_DOMAIN_RULE_TAGS,
+                "action": "reject"
+            }));
+        }
+    }
+
     if bypass_iran_routes {
         // Tier 1: Critical government, banking, payment, bourse & insurance sites always go direct
         // so multi-domain auth/Shaparak payment flows never suffer from mixed-IP session breaks.
@@ -890,6 +1269,21 @@ pub async fn build_singbox_config_with_rules(
             "ip_is_private": true,
             "outbound": "direct"
         }));
+    }
+
+    if active_rules_dir.is_some() {
+        if block_ads {
+            route_rules.push(json!({
+                "rule_set": crate::rules_updater::ADS_IP_RULE_TAGS,
+                "action": "reject"
+            }));
+        }
+        if block_malware {
+            route_rules.push(json!({
+                "rule_set": crate::rules_updater::MALWARE_IP_RULE_TAGS,
+                "action": "reject"
+            }));
+        }
     }
 
     if bypass_iran_routes {
@@ -965,6 +1359,25 @@ pub async fn build_singbox_config_with_rules(
         ])
     };
 
+    let mut outbounds_list = Vec::new();
+    if let Some(out) = outbound_opt {
+        outbounds_list.push(out);
+    }
+    outbounds_list.push(json!({ "type": "direct", "tag": "direct" }));
+    outbounds_list.push(json!({ "type": "block", "tag": "block" }));
+
+    let rule_sets = active_rules_dir
+        .as_deref()
+        .map(|dir| {
+            crate::rules_updater::build_singbox_rule_sets_selective(
+                dir,
+                bypass_iran_routes,
+                block_ads,
+                block_malware,
+            )
+        })
+        .unwrap_or_default();
+
     // Build complete config conforming strictly to sing-box 1.12 - 1.14+ specifications
     let mut full_config = json!({
         "log": {
@@ -978,15 +1391,11 @@ pub async fn build_singbox_config_with_rules(
             "strategy": dns_strategy
         },
         "inbounds": inbounds,
-        "outbounds": [
-            outbound,
-            { "type": "direct", "tag": "direct" },
-            { "type": "block", "tag": "block" }
-        ],
+        "outbounds": outbounds_list,
         "route": {
             "auto_detect_interface": true,
             "default_domain_resolver": "direct-dns",
-            "rule_set": active_rules_dir.as_deref().map(crate::rules_updater::build_singbox_rule_sets).unwrap_or_default(),
+            "rule_set": rule_sets,
             "rules": route_rules,
             "final": "proxy"
         },
@@ -1000,6 +1409,9 @@ pub async fn build_singbox_config_with_rules(
             }
         }
     });
+    if let Some(ep) = endpoint_opt {
+        full_config["endpoints"] = json!([ep]);
+    }
 
     if !is_xray_bridge {
         configure_ech_dns(&mut full_config, std::slice::from_ref(profile))?;
@@ -1777,5 +2189,99 @@ mod tests {
             );
             let _ = std::fs::remove_file(&config_path);
         }
+    }
+
+    #[tokio::test]
+    async fn phase1_protocols_and_adblock_validate_with_bundled_singbox() {
+        let bundled_core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/singbox/sing-box.exe");
+        let profiles = vec![
+            json!({
+                "id": "hy2-mport",
+                "protocol": "hysteria2",
+                "serverAddress": "192.0.2.1",
+                "port": 443,
+                "blockAds": true,
+                "blockMalware": true,
+                "singboxConfig": {
+                    "uuid": "secret-pass",
+                    "sni": "example.com",
+                    "hysteriaMport": "2000-3000,4000-4500",
+                    "security": "tls"
+                }
+            }),
+            json!({
+                "id": "tuic-1",
+                "protocol": "tuic",
+                "serverAddress": "192.0.2.2",
+                "port": 8443,
+                "blockAds": true,
+                "singboxConfig": {
+                    "uuid": "00000000-0000-4000-8000-000000000001",
+                    "tuicPassword": "secret",
+                    "congestionControl": "bbr",
+                    "udpRelayMode": "native",
+                    "sni": "tuic.example.com",
+                    "alpn": ["h3"],
+                    "security": "tls"
+                }
+            }),
+            json!({
+                "id": "anytls-1",
+                "protocol": "anytls",
+                "serverAddress": "192.0.2.3",
+                "port": 443,
+                "blockMalware": true,
+                "singboxConfig": {
+                    "uuid": "anytls-secret",
+                    "sni": "any.example.com",
+                    "fingerprint": "chrome",
+                    "security": "tls"
+                }
+            }),
+            json!({
+                "id": "wg-1",
+                "protocol": "wireguard",
+                "serverAddress": "192.0.2.4",
+                "port": 51820,
+                "bypassIranRoutes": true,
+                "blockAds": true,
+                "blockMalware": true,
+                "singboxConfig": {
+                    "wgPrivateKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "wgPublicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "wgAddress": ["172.16.0.2/32", "fd00::2/128"],
+                    "wgReserved": [1, 2, 3],
+                    "wgMtu": 1280
+                }
+            }),
+        ];
+
+        for (idx, p) in profiles.iter().enumerate() {
+            let config_path = std::env::temp_dir().join(format!("securevpn-p1-proto-{}-{}.json", std::process::id(), idx));
+            build_singbox_config(p, &config_path).await.unwrap();
+            if bundled_core.is_file() {
+                let check = Command::new(&bundled_core).args(["check", "-c"]).arg(&config_path).output().await.unwrap();
+                assert!(check.status.success(), "sing-box check failed for {}: {}", p["id"], String::from_utf8_lossy(&check.stderr));
+            }
+            let cfg: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+            if p["protocol"] == "wireguard" {
+                assert_eq!(cfg["endpoints"][0]["type"], "wireguard");
+                assert_eq!(cfg["endpoints"][0]["tag"], "proxy");
+                assert_eq!(cfg["route"]["rule_set"].as_array().unwrap().len(), 18);
+            }
+            if p["protocol"] == "tuic" {
+                assert_eq!(cfg["route"]["rule_set"].as_array().unwrap().len(), 3);
+            }
+            let _ = std::fs::remove_file(&config_path);
+        }
+
+        let batch_path = std::env::temp_dir().join(format!("securevpn-p1-batch-{}.json", std::process::id()));
+        let ports = build_singbox_batch_test_config(&profiles, &batch_path, 15200).await.unwrap();
+        assert_eq!(ports.len(), 4);
+        if bundled_core.is_file() {
+            let check = Command::new(&bundled_core).args(["check", "-c"]).arg(&batch_path).output().await.unwrap();
+            assert!(check.status.success(), "sing-box batch check failed: {}", String::from_utf8_lossy(&check.stderr));
+        }
+        let _ = std::fs::remove_file(&batch_path);
     }
 }

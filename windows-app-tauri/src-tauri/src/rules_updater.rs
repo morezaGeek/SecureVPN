@@ -43,6 +43,44 @@ pub const IRAN_RULE_SETS: &[RuleSetDef] = &[
     RuleSetDef { tag: "geosite-category-ir", filename: "geosite-category-ir.srs" },
 ];
 
+pub const ADS_RULE_SETS: &[RuleSetDef] = &[
+    RuleSetDef { tag: "geosite-ads-all", filename: "geosite-category-ads-all.srs" },
+    RuleSetDef { tag: "geosite-ads-ir", filename: "geosite-category-ads-ir.srs" },
+    RuleSetDef { tag: "geoip-ad", filename: "geoip-ad.srs" },
+];
+
+pub const MALWARE_RULE_SETS: &[RuleSetDef] = &[
+    RuleSetDef { tag: "geosite-cryptominers", filename: "geosite-cryptominers.srs" },
+    RuleSetDef { tag: "geoip-malware", filename: "geoip-malware.srs" },
+    RuleSetDef { tag: "geoip-phishing", filename: "geoip-phishing.srs" },
+];
+
+pub const ALL_RULE_SETS: &[RuleSetDef] = &[
+    RuleSetDef { tag: "geoip-ir", filename: "geoip-ir.srs" },
+    RuleSetDef { tag: "geoip-arvancloud", filename: "geoip-arvancloud.srs" },
+    RuleSetDef { tag: "geoip-derakcloud", filename: "geoip-derakcloud.srs" },
+    RuleSetDef { tag: "geoip-parspack", filename: "geoip-parspack.srs" },
+    RuleSetDef { tag: "geoip-iranserver", filename: "geoip-iranserver.srs" },
+    RuleSetDef { tag: "geoip-ir-injected", filename: "geoip-irgfw-other-injected-ips.srs" },
+    RuleSetDef { tag: "geosite-gov-ir", filename: "geosite-category-gov-ir.srs" },
+    RuleSetDef { tag: "geosite-bank-ir", filename: "geosite-category-bank-ir.srs" },
+    RuleSetDef { tag: "geosite-payment-ir", filename: "geosite-category-payment-ir.srs" },
+    RuleSetDef { tag: "geosite-bourse-ir", filename: "geosite-category-bourse-ir.srs" },
+    RuleSetDef { tag: "geosite-insurance-ir", filename: "geosite-category-insurance-ir.srs" },
+    RuleSetDef { tag: "geosite-category-ir", filename: "geosite-category-ir.srs" },
+    RuleSetDef { tag: "geosite-ads-all", filename: "geosite-category-ads-all.srs" },
+    RuleSetDef { tag: "geosite-ads-ir", filename: "geosite-category-ads-ir.srs" },
+    RuleSetDef { tag: "geoip-ad", filename: "geoip-ad.srs" },
+    RuleSetDef { tag: "geosite-cryptominers", filename: "geosite-cryptominers.srs" },
+    RuleSetDef { tag: "geoip-malware", filename: "geoip-malware.srs" },
+    RuleSetDef { tag: "geoip-phishing", filename: "geoip-phishing.srs" },
+];
+
+pub const ADS_DOMAIN_RULE_TAGS: &[&str] = &["geosite-ads-all", "geosite-ads-ir"];
+pub const ADS_IP_RULE_TAGS: &[&str] = &["geoip-ad"];
+pub const MALWARE_DOMAIN_RULE_TAGS: &[&str] = &["geosite-cryptominers"];
+pub const MALWARE_IP_RULE_TAGS: &[&str] = &["geoip-malware", "geoip-phishing"];
+
 pub const IRAN_IP_RULE_TAGS: &[&str] = &[
     "geoip-ir",
     "geoip-arvancloud",
@@ -86,8 +124,11 @@ pub struct RulesManifestFile {
 #[serde(rename_all = "camelCase")]
 pub struct RulesManifest {
     pub version: String,
+    #[serde(alias = "updated_at", default)]
     pub updated_at: String,
+    #[serde(alias = "commit", alias = "commit_sha", default)]
     pub commit_sha: String,
+    #[serde(default)]
     pub source: String,
     #[serde(default)]
     pub files: Vec<RulesManifestFile>,
@@ -148,7 +189,7 @@ pub fn dir_has_complete_valid_rules(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    for def in IRAN_RULE_SETS {
+    for def in ALL_RULE_SETS {
         let p = dir.join(def.filename);
         let Ok(meta) = std::fs::metadata(&p) else { return false };
         if meta.len() < MIN_SRS_BYTES || meta.len() > MAX_SRS_BYTES {
@@ -273,10 +314,24 @@ pub fn resolve_active_rules_dir(app: Option<&AppHandle>) -> Option<(PathBuf, boo
     }
 }
 
-/// Builds the `route.rule_set` JSON entries for sing-box using all 12 verified `.srs` files.
-pub fn build_singbox_rule_sets(rules_dir: &Path) -> Vec<Value> {
-    IRAN_RULE_SETS
-        .iter()
+/// Builds `route.rule_set` entries only for the enabled rule categories (saves RAM when AdBlock is off).
+pub fn build_singbox_rule_sets_selective(
+    rules_dir: &Path,
+    include_iran: bool,
+    include_ads: bool,
+    include_malware: bool,
+) -> Vec<Value> {
+    let mut defs: Vec<&RuleSetDef> = Vec::new();
+    if include_iran {
+        defs.extend(IRAN_RULE_SETS.iter());
+    }
+    if include_ads {
+        defs.extend(ADS_RULE_SETS.iter());
+    }
+    if include_malware {
+        defs.extend(MALWARE_RULE_SETS.iter());
+    }
+    defs.into_iter()
         .map(|def| {
             let full = rules_dir.join(def.filename);
             let path_str = full.to_string_lossy().replace('\\', "/");
@@ -288,6 +343,11 @@ pub fn build_singbox_rule_sets(rules_dir: &Path) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Builds the `route.rule_set` JSON entries for sing-box using all 18 verified `.srs` files.
+pub fn build_singbox_rule_sets(rules_dir: &Path) -> Vec<Value> {
+    build_singbox_rule_sets_selective(rules_dir, true, true, true)
 }
 
 fn build_http_client() -> Result<Client, String> {
@@ -410,7 +470,11 @@ async fn verify_staged_rules_with_singbox(app: &AppHandle, staged_dir: &Path) ->
                 { "rule_set": CRITICAL_IRAN_DOMAIN_TAGS, "outbound": "direct" },
                 { "rule_set": IRAN_IP_RULE_TAGS, "outbound": "direct" },
                 { "rule_set": [IRAN_EVAL_DOMAIN_TAG], "outbound": "direct" },
-                { "rule_set": [IRAN_INJECTED_IP_TAG], "outbound": "direct" }
+                { "rule_set": [IRAN_INJECTED_IP_TAG], "outbound": "direct" },
+                { "rule_set": ADS_DOMAIN_RULE_TAGS, "action": "reject" },
+                { "rule_set": ADS_IP_RULE_TAGS, "action": "reject" },
+                { "rule_set": MALWARE_DOMAIN_RULE_TAGS, "action": "reject" },
+                { "rule_set": MALWARE_IP_RULE_TAGS, "action": "reject" }
             ],
             "final": "direct"
         }
@@ -455,7 +519,7 @@ pub fn local_rules_status(app: Option<&AppHandle>) -> RulesStatusReport {
         latest_version: None,
         latest_updated_at: None,
         update_available: false,
-        rules_count: if active.is_some() { IRAN_RULE_SETS.len() } else { 0 },
+        rules_count: if active.is_some() { ALL_RULE_SETS.len() } else { 0 },
         source: RULES_REPO.to_string(),
         using_updated_rules: using_updated,
         error: None,
@@ -511,11 +575,11 @@ pub async fn rules_install_update(
         .map_err(|e| format!("Could not create staging directory: {e}"))?;
 
     let result: Result<RulesInstallResult, String> = async {
-        let total = IRAN_RULE_SETS.len();
+        let total = ALL_RULE_SETS.len();
         let mut manifest_files = Vec::with_capacity(total);
         let mut total_bytes: u64 = 0;
 
-        for (idx, def) in IRAN_RULE_SETS.iter().enumerate() {
+        for (idx, def) in ALL_RULE_SETS.iter().enumerate() {
             let _ = app.emit(
                 "rules:updateProgress",
                 RulesProgress {
@@ -574,7 +638,7 @@ pub async fn rules_install_update(
         std::fs::write(staging_dir.join("manifest.json"), format!("{manifest_json}\n"))
             .map_err(|e| format!("Failed to write staged manifest: {e}"))?;
 
-        for def in IRAN_RULE_SETS {
+        for def in ALL_RULE_SETS {
             let src = staging_dir.join(def.filename);
             let dst = dest_dir.join(def.filename);
             if dst.exists() {
@@ -631,6 +695,6 @@ mod tests {
         assert!(dir_has_complete_valid_rules(&dir));
         let manifest = read_manifest(&dir).expect("manifest.json must parse");
         assert!(!manifest.version.is_empty());
-        assert_eq!(manifest.files.len(), IRAN_RULE_SETS.len());
+        assert_eq!(manifest.files.len(), ALL_RULE_SETS.len());
     }
 }

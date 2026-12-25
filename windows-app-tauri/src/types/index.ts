@@ -1,5 +1,14 @@
 // VPN Protocol types
-export type VpnProtocol = 'openconnect' | 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2'
+export type VpnProtocol =
+    | 'openconnect'
+    | 'vless'
+    | 'vmess'
+    | 'trojan'
+    | 'shadowsocks'
+    | 'hysteria2'
+    | 'tuic'
+    | 'anytls'
+    | 'wireguard'
 
 export const PROTOCOL_INFO: Record<VpnProtocol, { displayName: string; description: string }> = {
     openconnect: { displayName: 'OpenConnect', description: 'Cisco AnyConnect compatible' },
@@ -7,7 +16,10 @@ export const PROTOCOL_INFO: Record<VpnProtocol, { displayName: string; descripti
     vmess: { displayName: 'VMess', description: 'V2Ray main protocol' },
     trojan: { displayName: 'Trojan', description: 'Trojan-GFW protocol' },
     shadowsocks: { displayName: 'Shadowsocks', description: 'Secure SOCKS5 proxy' },
-    hysteria2: { displayName: 'Hysteria2', description: 'Hysteria v2 Protocol' }
+    hysteria2: { displayName: 'Hysteria2', description: 'Hysteria v2 QUIC protocol' },
+    tuic: { displayName: 'TUIC v5', description: 'Low-latency QUIC v5 proxy' },
+    anytls: { displayName: 'AnyTLS', description: 'Anti-DPI TLS padding proxy' },
+    wireguard: { displayName: 'WireGuard', description: 'Modern high-speed VPN / WARP' }
 }
 
 // sing-box transport types
@@ -51,6 +63,29 @@ export interface SingboxProfile {
     hysteriaObfsPassword?: string
     hysteriaObfsMinPacketSize?: number
     hysteriaObfsMaxPacketSize?: number
+    hysteriaMport?: string
+    hysteriaPinSha256?: string
+
+    // TUIC v5 specific
+    tuicPassword?: string
+    congestionControl?: string
+    udpRelayMode?: string
+    zeroRttHandshake?: boolean
+    heartbeat?: string
+
+    // AnyTLS specific
+    idleSessionCheckInterval?: string
+    idleSessionTimeout?: string
+    minIdleSession?: number
+
+    // WireGuard / WARP specific
+    wgPrivateKey?: string
+    wgPublicKey?: string
+    wgPresharedKey?: string
+    wgAddress?: string[]
+    wgMtu?: number
+    wgReserved?: number[]
+    wgKeepalive?: number
 
     // Reality specific  
     publicKey?: string
@@ -60,6 +95,8 @@ export interface SingboxProfile {
 
     // Iran IP bypass - routes Iranian IPs directly (not through tunnel)
     bypassIranRoutes?: boolean
+    blockAds?: boolean
+    blockMalware?: boolean
 
     // Custom bypass domains and IPs
     bypassDomains?: string[]
@@ -188,6 +225,8 @@ export interface AppSettings {
     tunStack: 'mixed' | 'gvisor' | 'system'
     bypassPrivateIps?: boolean
     bypassIranRoutes?: boolean
+    blockAds?: boolean
+    blockMalware?: boolean
     bypassDomains?: string[]
     bypassIps?: string[]
     tunnelDnsUrl: string
@@ -263,6 +302,8 @@ export function createDefaultSettings(): AppSettings {
         tunStack: 'system',
         bypassPrivateIps: true,
         bypassIranRoutes: false,
+        blockAds: false,
+        blockMalware: false,
         bypassDomains: [],
         bypassIps: [],
         tunnelDnsUrl: DEFAULT_TUNNEL_DNS_URL,

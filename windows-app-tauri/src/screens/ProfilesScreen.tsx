@@ -3,7 +3,7 @@ import { useVpn } from '../context/VpnContext'
 import { VpnProfile, VpnProtocol, AuthType, PROTOCOL_INFO, createDefaultProfile, SingboxTransport, SingboxSecurity,
     XHTTP_MODES, effectiveXhttpMode, linkXhttpMode } from '../types'
 import { Plus, Globe, Edit2, Trash2, X, Check, Download, Upload, Clipboard, RefreshCw, Link as LinkIcon, Database, Play, RotateCcw, Share2, ArrowDownWideNarrow } from 'lucide-react'
-import { parseShareLink, generateShareLink } from '../utils/linkParser'
+import { parseImportPayload, generateShareLink } from '../utils/linkParser'
 import { orderProfilesBySubscription, sortProfilesByPing, type ProfileSort } from '../utils/profilePresentation'
 import ProfileListCard from '../components/ProfileListCard'
 
@@ -190,7 +190,11 @@ export default function ProfilesScreen() {
 
     const shareProfile = async (profile: VpnProfile) => {
         let link = ''
-        if (profile.protocol !== 'openconnect' && profile.singboxConfig?.uuid) {
+        const canShare = profile.protocol !== 'openconnect' && (
+            Boolean(profile.singboxConfig?.uuid) ||
+            (profile.protocol === 'wireguard' && Boolean(profile.singboxConfig?.wgPrivateKey && profile.singboxConfig?.wgPublicKey))
+        )
+        if (canShare && profile.singboxConfig) {
             try {
                 link = generateShareLink(profile.protocol, profile.name, {
                     ...profile.singboxConfig,
@@ -211,39 +215,67 @@ export default function ProfilesScreen() {
         }
     }
 
-    // Import profiles from JSON file
+    // Import profiles from JSON backup, WireGuard .conf, sing-box JSON, Clash YAML, or URI list
     const handleImport = async () => {
         const api = window.electronAPI
         if (!api) return
         try {
             const result = await api.showOpenDialog({
                 title: 'Import Profiles',
-                filters: [{ name: 'JSON Files', extensions: ['json'] }],
+                filters: [
+                    { name: 'VPN Configs & Backups', extensions: ['json', 'conf', 'yaml', 'yml', 'txt'] },
+                    { name: 'All Files', extensions: ['*'] }
+                ],
                 properties: ['openFile']
             })
 
             if (!result.canceled && result.filePaths && result.filePaths.length > 0) {
-                const readResult = await api.readFile(result.filePaths[0])
+                const filePath = result.filePaths[0]
+                const fileBaseName = filePath.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, '') || undefined
+                const readResult = await api.readFile(filePath)
 
                 if (readResult.success && readResult.content) {
-                    const importData = JSON.parse(readResult.content)
+                    const content = readResult.content
+                    let imported = 0
 
-                    if (!importData.profiles || !Array.isArray(importData.profiles)) {
-                        alert('Invalid profile file format')
-                        return
+                    // First check if this is a SecureVPN JSON backup ({ profiles: [...] })
+                    let handledBackup = false
+                    try {
+                        const importData = JSON.parse(content)
+                        if (importData && Array.isArray(importData.profiles)) {
+                            handledBackup = true
+                            for (const profile of importData.profiles) {
+                                const newProfile: VpnProfile = {
+                                    ...profile,
+                                    id: crypto.randomUUID(),
+                                    createdAt: Date.now(),
+                                    password: profile.password || ''
+                                }
+                                addProfile(newProfile)
+                                imported++
+                            }
+                        }
+                    } catch {
+                        // Not a SecureVPN JSON backup; fall through to universal payload parser
                     }
 
-                    let imported = 0
-                    for (const profile of importData.profiles) {
-                        // Generate new ID to avoid conflicts
-                        const newProfile: VpnProfile = {
-                            ...profile,
-                            id: crypto.randomUUID(),
-                            createdAt: Date.now(),
-                            password: profile.password || '' // Keep empty if not included
+                    if (!handledBackup) {
+                        const parsedLinks = parseImportPayload(content, fileBaseName)
+                        if (parsedLinks.length === 0) {
+                            alert('Could not find any supported VPN profiles in this file.\nSupported: SecureVPN JSON, sing-box JSON, Clash/Mihomo YAML, WireGuard .conf, or share URI lists.')
+                            return
                         }
-                        addProfile(newProfile)
-                        imported++
+                        for (const parsed of parsedLinks) {
+                            addProfile({
+                                ...createDefaultProfile(),
+                                name: parsed.name,
+                                serverAddress: parsed.config.address,
+                                protocol: parsed.protocol,
+                                port: parsed.config.port,
+                                singboxConfig: parsed.config
+                            })
+                            imported++
+                        }
                     }
 
                     alert(`Imported ${imported} profile(s) successfully!`)
@@ -253,11 +285,11 @@ export default function ProfilesScreen() {
             }
         } catch (error) {
             console.error('Import error:', error)
-            alert('Failed to import profiles. Make sure the file is valid JSON.')
+            alert('Failed to import profiles. Make sure the file is a valid VPN config or backup.')
         }
     }
 
-    // Import profile from clipboard (V2Ray links)
+    // Import profile(s) from clipboard (URIs, WireGuard .conf, sing-box JSON, Clash YAML, or Base64)
     const handleImportFromClipboard = async () => {
         try {
             const text = await navigator.clipboard.readText()
@@ -266,27 +298,32 @@ export default function ProfilesScreen() {
                 return
             }
 
-            const parsed = parseShareLink(text.trim())
-            if (!parsed) {
-                alert('Invalid link format. Supported formats:\n• vless://...\n• vmess://...\n• trojan://...\n• ss://...')
+            const parsedItems = parseImportPayload(text.trim())
+            if (parsedItems.length === 0) {
+                alert('Unsupported clipboard format. Supported:\n• vless://, vmess://, trojan://, ss://\n• hy2://, hysteria2://, tuic://, anytls://\n• wireguard://, wg://, or WireGuard .conf\n• sing-box JSON or Clash/Mihomo YAML')
                 return
             }
 
-            // Create profile from parsed link
-            const newProfile: VpnProfile = {
-                ...createDefaultProfile(),
-                name: parsed.name,
-                serverAddress: parsed.config.address,
-                protocol: parsed.protocol,
-                port: parsed.config.port,
-                singboxConfig: parsed.config
+            for (const parsed of parsedItems) {
+                const newProfile: VpnProfile = {
+                    ...createDefaultProfile(),
+                    name: parsed.name,
+                    serverAddress: parsed.config.address,
+                    protocol: parsed.protocol,
+                    port: parsed.config.port,
+                    singboxConfig: parsed.config
+                }
+                addProfile(newProfile)
             }
 
-            addProfile(newProfile)
-            alert(`Imported "${parsed.name}" successfully!`)
+            if (parsedItems.length === 1) {
+                alert(`Imported "${parsedItems[0].name}" successfully!`)
+            } else {
+                alert(`Imported ${parsedItems.length} profiles successfully!`)
+            }
         } catch (error) {
             console.error('Clipboard import error:', error)
-            alert('Failed to read clipboard. Make sure you have copied a valid V2Ray link.')
+            alert('Failed to read clipboard. Make sure you have copied a valid VPN link or config.')
         }
     }
 
@@ -577,7 +614,7 @@ export default function ProfilesScreen() {
                             <Edit2 size={15} aria-hidden="true" /> Edit
                         </button>
                         <button className="profile-action-button" type="button" onClick={() => void shareProfile(actionProfile)}
-                            title={actionProfile.protocol === 'openconnect' || !actionProfile.singboxConfig?.uuid
+                            title={actionProfile.protocol === 'openconnect' || (!actionProfile.singboxConfig?.uuid && !(actionProfile.protocol === 'wireguard' && actionProfile.singboxConfig?.wgPrivateKey))
                                 ? 'Export this profile as JSON without its login password' : 'Copy the share link, including profile credentials'}>
                             <Share2 size={15} aria-hidden="true" /> Share
                         </button>
@@ -658,51 +695,55 @@ export default function ProfilesScreen() {
                                 </div>
                             </div>
 
-                            <div className="form-group">
-                                <label className="form-label">Username</label>
-                                <input
-                                    type="text"
-                                    className="form-input"
-                                    placeholder="username"
-                                    value={formData.username}
-                                    onChange={e => handleChange('username', e.target.value)}
-                                />
-                            </div>
+                            {formData.protocol === 'openconnect' && (
+                                <>
+                                    <div className="form-group">
+                                        <label className="form-label">Username</label>
+                                        <input
+                                            type="text"
+                                            className="form-input"
+                                            placeholder="username"
+                                            value={formData.username}
+                                            onChange={e => handleChange('username', e.target.value)}
+                                        />
+                                    </div>
 
-                            <div className="form-group">
-                                <label className="form-label">Password</label>
-                                <input
-                                    type="password"
-                                    className="form-input"
-                                    placeholder="••••••••"
-                                    value={formData.password}
-                                    onChange={e => handleChange('password', e.target.value)}
-                                />
-                            </div>
+                                    <div className="form-group">
+                                        <label className="form-label">Password</label>
+                                        <input
+                                            type="password"
+                                            className="form-input"
+                                            placeholder="••••••••"
+                                            value={formData.password}
+                                            onChange={e => handleChange('password', e.target.value)}
+                                        />
+                                    </div>
 
-                            <div className="form-group">
-                                <label className="form-label">Authentication Type</label>
-                                <select
-                                    className="form-input form-select"
-                                    value={formData.authType}
-                                    onChange={e => handleChange('authType', e.target.value as AuthType)}
-                                >
-                                    <option value="password">Password</option>
-                                    <option value="certificate">Certificate</option>
-                                    <option value="both">Password + Certificate</option>
-                                </select>
-                            </div>
+                                    <div className="form-group">
+                                        <label className="form-label">Authentication Type</label>
+                                        <select
+                                            className="form-input form-select"
+                                            value={formData.authType}
+                                            onChange={e => handleChange('authType', e.target.value as AuthType)}
+                                        >
+                                            <option value="password">Password</option>
+                                            <option value="certificate">Certificate</option>
+                                            <option value="both">Password + Certificate</option>
+                                        </select>
+                                    </div>
 
-                            <div className="form-group">
-                                <label className="form-checkbox">
-                                    <input
-                                        type="checkbox"
-                                        checked={formData.skipCertificateVerification}
-                                        onChange={e => handleChange('skipCertificateVerification', e.target.checked)}
-                                    />
-                                    Skip SSL certificate verification
-                                </label>
-                            </div>
+                                    <div className="form-group">
+                                        <label className="form-checkbox">
+                                            <input
+                                                type="checkbox"
+                                                checked={formData.skipCertificateVerification}
+                                                onChange={e => handleChange('skipCertificateVerification', e.target.checked)}
+                                            />
+                                            Skip SSL certificate verification
+                                        </label>
+                                    </div>
+                                </>
+                            )}
 
                             {formData.protocol === 'openconnect' && (
                                 <div style={{ marginTop: 'var(--spacing-md)', borderTop: '1px solid var(--border)', paddingTop: 'var(--spacing-md)' }}>
@@ -958,6 +999,307 @@ export default function ProfilesScreen() {
                                             </select>
                                         </div>
                                     )}
+                                </div>
+                            )}
+
+                            {/* Hysteria2 / TUIC / AnyTLS */}
+                            {['hysteria2', 'tuic', 'anytls'].includes(formData.protocol) && (
+                                <div style={{ marginTop: 'var(--spacing-md)', borderTop: '1px solid var(--border)', paddingTop: 'var(--spacing-md)' }}>
+                                    <p className="text-muted" style={{ marginBottom: 'var(--spacing-sm)', fontSize: 12 }}>
+                                        ℹ️ Tip: Use "Paste Link" to import hy2://, tuic://, or anytls:// URIs directly
+                                    </p>
+
+                                    <div className="form-group">
+                                        <label className="form-label">{formData.protocol === 'tuic' ? 'UUID' : 'Password'}</label>
+                                        <input
+                                            type="text"
+                                            className="form-input"
+                                            placeholder={formData.protocol === 'tuic' ? 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' : 'password'}
+                                            value={formData.singboxConfig?.uuid || ''}
+                                            onChange={e => {
+                                                const config = formData.singboxConfig || {
+                                                    uuid: '',
+                                                    address: formData.serverAddress,
+                                                    port: formData.port,
+                                                    transport: 'tcp' as SingboxTransport,
+                                                    security: 'tls' as SingboxSecurity
+                                                }
+                                                handleChange('singboxConfig', { ...config, uuid: e.target.value })
+                                            }}
+                                        />
+                                    </div>
+
+                                    {formData.protocol === 'tuic' && (
+                                        <>
+                                            <div className="form-group">
+                                                <label className="form-label">TUIC Password</label>
+                                                <input
+                                                    type="text"
+                                                    className="form-input"
+                                                    placeholder="password"
+                                                    value={formData.singboxConfig?.tuicPassword || ''}
+                                                    onChange={e => {
+                                                        const config = formData.singboxConfig || {
+                                                            uuid: '',
+                                                            address: formData.serverAddress,
+                                                            port: formData.port,
+                                                            transport: 'tcp' as SingboxTransport,
+                                                            security: 'tls' as SingboxSecurity
+                                                        }
+                                                        handleChange('singboxConfig', { ...config, tuicPassword: e.target.value })
+                                                    }}
+                                                />
+                                            </div>
+                                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--spacing-md)' }}>
+                                                <div className="form-group">
+                                                    <label className="form-label">Congestion Control</label>
+                                                    <select
+                                                        className="form-input form-select"
+                                                        value={formData.singboxConfig?.congestionControl || 'bbr'}
+                                                        onChange={e => {
+                                                            const config = formData.singboxConfig!
+                                                            handleChange('singboxConfig', { ...config, congestionControl: e.target.value })
+                                                        }}
+                                                    >
+                                                        <option value="bbr">BBR</option>
+                                                        <option value="cubic">Cubic</option>
+                                                        <option value="new_reno">New Reno</option>
+                                                    </select>
+                                                </div>
+                                                <div className="form-group">
+                                                    <label className="form-label">UDP Relay Mode</label>
+                                                    <select
+                                                        className="form-input form-select"
+                                                        value={formData.singboxConfig?.udpRelayMode || 'native'}
+                                                        onChange={e => {
+                                                            const config = formData.singboxConfig!
+                                                            handleChange('singboxConfig', { ...config, udpRelayMode: e.target.value })
+                                                        }}
+                                                    >
+                                                        <option value="native">Native</option>
+                                                        <option value="quic">QUIC</option>
+                                                    </select>
+                                                </div>
+                                            </div>
+                                        </>
+                                    )}
+
+                                    {formData.protocol === 'hysteria2' && (
+                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--spacing-md)' }}>
+                                            <div className="form-group">
+                                                <label className="form-label">Port Hopping (mport)</label>
+                                                <input
+                                                    type="text"
+                                                    className="form-input"
+                                                    placeholder="e.g. 2000-3000"
+                                                    value={formData.singboxConfig?.hysteriaMport || ''}
+                                                    onChange={e => {
+                                                        const config = formData.singboxConfig || {
+                                                            uuid: '',
+                                                            address: formData.serverAddress,
+                                                            port: formData.port,
+                                                            transport: 'tcp' as SingboxTransport,
+                                                            security: 'tls' as SingboxSecurity
+                                                        }
+                                                        handleChange('singboxConfig', { ...config, hysteriaMport: e.target.value || undefined })
+                                                    }}
+                                                />
+                                            </div>
+                                            <div className="form-group">
+                                                <label className="form-label">Obfs Type</label>
+                                                <select
+                                                    className="form-input form-select"
+                                                    value={formData.singboxConfig?.hysteriaObfs || ''}
+                                                    onChange={e => {
+                                                        const config = formData.singboxConfig || {
+                                                            uuid: '',
+                                                            address: formData.serverAddress,
+                                                            port: formData.port,
+                                                            transport: 'tcp' as SingboxTransport,
+                                                            security: 'tls' as SingboxSecurity
+                                                        }
+                                                        handleChange('singboxConfig', { ...config, hysteriaObfs: e.target.value || undefined })
+                                                    }}
+                                                >
+                                                    <option value="">None</option>
+                                                    <option value="salamander">Salamander</option>
+                                                    <option value="gecko">Gecko</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    <div className="form-group">
+                                        <label className="form-label">SNI (Server Name)</label>
+                                        <input
+                                            type="text"
+                                            className="form-input"
+                                            placeholder="example.com"
+                                            value={formData.singboxConfig?.sni || ''}
+                                            onChange={e => {
+                                                const config = formData.singboxConfig || {
+                                                    uuid: '',
+                                                    address: formData.serverAddress,
+                                                    port: formData.port,
+                                                    transport: 'tcp' as SingboxTransport,
+                                                    security: 'tls' as SingboxSecurity
+                                                }
+                                                handleChange('singboxConfig', { ...config, sni: e.target.value || undefined })
+                                            }}
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-checkbox">
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(formData.singboxConfig?.allowInsecure)}
+                                                onChange={e => {
+                                                    const config = formData.singboxConfig || {
+                                                        uuid: '',
+                                                        address: formData.serverAddress,
+                                                        port: formData.port,
+                                                        transport: 'tcp' as SingboxTransport,
+                                                        security: 'tls' as SingboxSecurity
+                                                    }
+                                                    handleChange('singboxConfig', { ...config, allowInsecure: e.target.checked })
+                                                }}
+                                            />
+                                            Allow insecure TLS certificate
+                                        </label>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* WireGuard / WARP */}
+                            {formData.protocol === 'wireguard' && (
+                                <div style={{ marginTop: 'var(--spacing-md)', borderTop: '1px solid var(--border)', paddingTop: 'var(--spacing-md)' }}>
+                                    <p className="text-muted" style={{ marginBottom: 'var(--spacing-sm)', fontSize: 12 }}>
+                                        ℹ️ Tip: Use "Import" for WireGuard .conf files or "Paste Link" for wireguard:// URIs
+                                    </p>
+
+                                    <div className="form-group">
+                                        <label className="form-label">Private Key *</label>
+                                        <input
+                                            type="text"
+                                            className="form-input"
+                                            placeholder="Base64 private key"
+                                            value={formData.singboxConfig?.wgPrivateKey || ''}
+                                            onChange={e => {
+                                                const config = formData.singboxConfig || {
+                                                    uuid: '',
+                                                    address: formData.serverAddress,
+                                                    port: formData.port,
+                                                    transport: 'tcp' as SingboxTransport,
+                                                    security: 'none' as SingboxSecurity
+                                                }
+                                                handleChange('singboxConfig', { ...config, wgPrivateKey: e.target.value })
+                                            }}
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label">Peer Public Key *</label>
+                                        <input
+                                            type="text"
+                                            className="form-input"
+                                            placeholder="Base64 peer public key"
+                                            value={formData.singboxConfig?.wgPublicKey || ''}
+                                            onChange={e => {
+                                                const config = formData.singboxConfig || {
+                                                    uuid: '',
+                                                    address: formData.serverAddress,
+                                                    port: formData.port,
+                                                    transport: 'tcp' as SingboxTransport,
+                                                    security: 'none' as SingboxSecurity
+                                                }
+                                                handleChange('singboxConfig', { ...config, wgPublicKey: e.target.value })
+                                            }}
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label">Local Interface Address (CIDR)</label>
+                                        <input
+                                            type="text"
+                                            className="form-input"
+                                            placeholder="172.16.0.2/32, 2606:4700:110::2/128"
+                                            value={(formData.singboxConfig?.wgAddress || []).join(', ')}
+                                            onChange={e => {
+                                                const config = formData.singboxConfig || {
+                                                    uuid: '',
+                                                    address: formData.serverAddress,
+                                                    port: formData.port,
+                                                    transport: 'tcp' as SingboxTransport,
+                                                    security: 'none' as SingboxSecurity
+                                                }
+                                                const addrs = e.target.value.split(',').map(s => s.trim()).filter(Boolean)
+                                                handleChange('singboxConfig', { ...config, wgAddress: addrs.length ? addrs : undefined })
+                                            }}
+                                        />
+                                    </div>
+
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 'var(--spacing-md)' }}>
+                                        <div className="form-group">
+                                            <label className="form-label">MTU</label>
+                                            <input
+                                                type="number"
+                                                className="form-input"
+                                                placeholder="1408"
+                                                value={formData.singboxConfig?.wgMtu || ''}
+                                                onChange={e => {
+                                                    const config = formData.singboxConfig || {
+                                                        uuid: '',
+                                                        address: formData.serverAddress,
+                                                        port: formData.port,
+                                                        transport: 'tcp' as SingboxTransport,
+                                                        security: 'none' as SingboxSecurity
+                                                    }
+                                                    handleChange('singboxConfig', { ...config, wgMtu: parseInt(e.target.value, 10) || undefined })
+                                                }}
+                                            />
+                                        </div>
+                                        <div className="form-group">
+                                            <label className="form-label">Reserved (WARP)</label>
+                                            <input
+                                                type="text"
+                                                className="form-input"
+                                                placeholder="12,34,56"
+                                                value={(formData.singboxConfig?.wgReserved || []).join(',')}
+                                                onChange={e => {
+                                                    const config = formData.singboxConfig || {
+                                                        uuid: '',
+                                                        address: formData.serverAddress,
+                                                        port: formData.port,
+                                                        transport: 'tcp' as SingboxTransport,
+                                                        security: 'none' as SingboxSecurity
+                                                    }
+                                                    const nums = e.target.value.split(',').map(s => parseInt(s.trim(), 10))
+                                                    const valid = nums.length === 3 && nums.every(n => Number.isInteger(n) && n >= 0 && n <= 255)
+                                                    handleChange('singboxConfig', { ...config, wgReserved: valid ? nums : undefined })
+                                                }}
+                                            />
+                                        </div>
+                                        <div className="form-group">
+                                            <label className="form-label">Keepalive (s)</label>
+                                            <input
+                                                type="number"
+                                                className="form-input"
+                                                placeholder="25"
+                                                value={formData.singboxConfig?.wgKeepalive || ''}
+                                                onChange={e => {
+                                                    const config = formData.singboxConfig || {
+                                                        uuid: '',
+                                                        address: formData.serverAddress,
+                                                        port: formData.port,
+                                                        transport: 'tcp' as SingboxTransport,
+                                                        security: 'none' as SingboxSecurity
+                                                    }
+                                                    handleChange('singboxConfig', { ...config, wgKeepalive: parseInt(e.target.value, 10) || undefined })
+                                                }}
+                                            />
+                                        </div>
+                                    </div>
                                 </div>
                             )}
                         </div>

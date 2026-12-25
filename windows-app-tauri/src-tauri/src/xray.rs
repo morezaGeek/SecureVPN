@@ -18,7 +18,7 @@ pub enum ActiveEngine {
 }
 
 pub fn supports_xray_protocol(protocol: &str) -> bool {
-    matches!(protocol, "vless" | "vmess" | "trojan" | "shadowsocks")
+    matches!(protocol, "vless" | "vmess" | "trojan" | "shadowsocks" | "wireguard")
 }
 
 /// Resolves which VPN core should handle a profile given the user's `vpnCore` setting:
@@ -219,6 +219,71 @@ pub async fn build_xray_outbound(
                 "method": method,
                 "password": uuid
             })
+        }
+        "wireguard" => {
+            let secret_key = cfg
+                .get("wgPrivateKey")
+                .or_else(|| cfg.get("uuid"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "WireGuard profile is missing private key".to_string())?;
+            let public_key = cfg
+                .get("wgPublicKey")
+                .or_else(|| cfg.get("publicKey"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "WireGuard profile is missing peer public key".to_string())?;
+            let addresses: Vec<String> = match cfg.get("wgAddress") {
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect(),
+                Some(Value::String(s)) => s
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(String::from)
+                    .collect(),
+                _ => vec!["172.16.0.2/32".to_string()],
+            };
+            let mtu = cfg.get("wgMtu").and_then(Value::as_u64).unwrap_or(1408);
+            let mut peer = json!({
+                "endpoint": format!("{}:{}", server_ip, port),
+                "publicKey": public_key,
+                "allowedIPs": ["0.0.0.0/0", "::/0"]
+            });
+            if let Some(psk) = cfg.get("wgPresharedKey").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                peer["preSharedKey"] = json!(psk);
+            }
+            if let Some(ka) = cfg.get("wgKeepalive").and_then(Value::as_u64).filter(|&k| k > 0) {
+                peer["keepAlive"] = json!(ka);
+            }
+            let mut wg_settings = json!({
+                "secretKey": secret_key,
+                "address": if addresses.is_empty() { vec!["172.16.0.2/32".to_string()] } else { addresses },
+                "peers": [peer],
+                "mtu": mtu,
+                "noKernelTun": true
+            });
+            if let Some(reserved) = cfg.get("wgReserved") {
+                if let Some(arr) = reserved.as_array() {
+                    let bytes: Vec<u8> = arr.iter().filter_map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok())).collect();
+                    if bytes.len() == 3 {
+                        wg_settings["reserved"] = json!(bytes);
+                    }
+                }
+            }
+            return Ok((
+                raw_server_address.to_string(),
+                server_ip,
+                json!({
+                    "tag": tag,
+                    "protocol": "wireguard",
+                    "settings": wg_settings
+                }),
+            ));
         }
         _ => return Err(format!("Unsupported Xray protocol: {}", protocol)),
     };
@@ -713,6 +778,34 @@ mod tests {
             "singboxConfig": { "hysteriaObfs": "gecko" }
         });
         assert_eq!(resolve_engine(&hy2_forced_xray), ActiveEngine::Singbox);
+
+        let tuic_forced_xray = json!({
+            "protocol": "tuic",
+            "vpnCore": "xray",
+            "singboxConfig": {}
+        });
+        assert_eq!(resolve_engine(&tuic_forced_xray), ActiveEngine::Singbox);
+
+        let anytls_forced_xray = json!({
+            "protocol": "anytls",
+            "vpnCore": "xray",
+            "singboxConfig": {}
+        });
+        assert_eq!(resolve_engine(&anytls_forced_xray), ActiveEngine::Singbox);
+
+        let wg_auto = json!({
+            "protocol": "wireguard",
+            "vpnCore": "auto",
+            "singboxConfig": {}
+        });
+        assert_eq!(resolve_engine(&wg_auto), ActiveEngine::Singbox);
+
+        let wg_forced_xray = json!({
+            "protocol": "wireguard",
+            "vpnCore": "xray",
+            "singboxConfig": {}
+        });
+        assert_eq!(resolve_engine(&wg_forced_xray), ActiveEngine::Xray);
     }
 
     #[tokio::test]
@@ -794,6 +887,20 @@ mod tests {
                     "method": "aes-256-gcm",
                     "transport": "tcp",
                     "security": "none"
+                }
+            }),
+            json!({
+                "id": "p-wg",
+                "protocol": "wireguard",
+                "serverAddress": "192.0.2.15",
+                "port": 51820,
+                "singboxConfig": {
+                    "wgPrivateKey": "gA8Q2sL9zT4nV7bC1xE6rM0wK5jH3pF8yD2uN4vB9mQ=",
+                    "wgPublicKey": "bF3kM9pW2xL7vN4qT8rH1cJ5yD6sA0eG3uZ8wB2nK4Y=",
+                    "wgAddress": ["172.16.0.2/32", "2606:4700:110:8a36::2/128"],
+                    "wgReserved": [12, 34, 56],
+                    "wgMtu": 1280,
+                    "wgKeepalive": 25
                 }
             }),
         ];

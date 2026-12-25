@@ -389,7 +389,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 const newProfiles = parsed.links.map(link => {
                     let oldIndex = previous.findIndex(p => p.protocol === link.protocol &&
                         p.serverAddress === link.config.address && p.port === link.config.port &&
-                        p.singboxConfig?.uuid === link.config.uuid && p.singboxConfig?.transport === link.config.transport &&
+                        (p.protocol === 'wireguard'
+                            ? p.singboxConfig?.wgPublicKey === link.config.wgPublicKey
+                            : p.singboxConfig?.uuid === link.config.uuid) &&
+                        p.singboxConfig?.transport === link.config.transport &&
                         (p.singboxConfig?.path || '/') === (link.config.path || '/'))
                     if (oldIndex < 0) {
                         // Providers can renew credentials/addresses while keeping a server's name.
@@ -574,11 +577,15 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 const activeSettings = settingsRef.current
                 // Use settings as the single authoritative source for split tunneling
                 const isBypassActive = activeSettings.bypassIranRoutes === true
+                const blockAds = activeSettings.blockAds === true
+                const blockMalware = activeSettings.blockMalware === true
                 const effective = withEffectiveXhttpMode(target, activeSettings.forceXhttpStreamUp)
                 const enrichedProfile = {
                     ...effective,
                     bypassIranRoutes: isBypassActive,
                     bypassPrivateIps: isBypassActive,
+                    blockAds,
+                    blockMalware,
                     bypassDomains: activeSettings.bypassDomains || [],
                     bypassIps: activeSettings.bypassIps || [],
                     tunnelDnsUrl: activeSettings.tunnelDnsUrl,
@@ -593,6 +600,8 @@ export function VpnProvider({ children }: VpnProviderProps) {
                         tunStack: activeSettings.tunStack, // Pass TUN Stack from app settings
                         bypassIranRoutes: isBypassActive,
                         bypassPrivateIps: isBypassActive,
+                        blockAds,
+                        blockMalware,
                         bypassDomains: activeSettings.bypassDomains || [],
                         bypassIps: activeSettings.bypassIps || []
                     } : undefined
@@ -804,7 +813,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
         const merged = { ...previous, ...newSettings }
         settingsRef.current = merged
         setSettings(merged)
-        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore', 'connectionMode']
+        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'blockAds', 'blockMalware', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore', 'connectionMode']
         if (!changed.some(key => routingKeys.includes(key)) || connectionStateRef.current !== 'connected' || !window.electronAPI) return true
         const onlyModeChanged = changed.length === 1 && changed[0] === 'connectionMode'
         if (onlyModeChanged && currentProfileRef.current?.protocol === 'openconnect') return true
@@ -819,7 +828,14 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 if (connectionStateRef.current !== 'connected' || !active) break
                 const profile = withEffectiveXhttpMode(active, snapshot.forceXhttpStreamUp)
                 const bypass = snapshot.bypassIranRoutes === true
-                const routing = { bypassIranRoutes: bypass, bypassPrivateIps: bypass, bypassDomains: snapshot.bypassDomains || [], bypassIps: snapshot.bypassIps || [] }
+                const routing = {
+                    bypassIranRoutes: bypass,
+                    bypassPrivateIps: bypass,
+                    blockAds: snapshot.blockAds === true,
+                    blockMalware: snapshot.blockMalware === true,
+                    bypassDomains: snapshot.bypassDomains || [],
+                    bypassIps: snapshot.bypassIps || []
+                }
                 const enriched = { ...profile, ...routing,
                     tunnelDnsUrl: snapshot.tunnelDnsUrl,
                     tunnelDnsFakeIp: snapshot.tunnelDnsFakeIp,

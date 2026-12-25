@@ -135,7 +135,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         if (!api?.installRulesUpdate || rulesInstallingRef.current) return
         rulesInstallingRef.current = true
         setRulesInstalling(true)
-        setRulesProgress({ completed: 0, total: 12, currentFile: 'Preparing…', phase: 'downloading' })
+        setRulesProgress({ completed: 0, total: 18, currentFile: 'Preparing…', phase: 'downloading' })
         setRulesError('')
         setRulesNotice('')
         let unlisten: (() => void) | undefined
@@ -158,7 +158,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
             }))
             setRulesChecked(true)
             const kb = Math.max(1, Math.round(result.totalBytes / 1024))
-            setRulesNotice(`Iran routing rules updated to ${result.version} (${result.fileCount} rule-sets, ${kb} KB). Reconnect VPN to apply.`)
+            setRulesNotice(`Routing & security rules updated to ${result.version} (${result.fileCount} rule-sets, ${kb} KB). Reconnect VPN to apply.`)
         } catch (err) {
             setRulesError(String(err))
         } finally {

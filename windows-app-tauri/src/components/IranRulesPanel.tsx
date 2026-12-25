@@ -23,10 +23,10 @@ export default function IranRulesPanel() {
     } = useUpdates()
 
     const isConnected = connectionState === 'connected' || connectionState === 'connecting'
-    const currentVersion = rulesReport?.currentVersion || '202612231152'
+    const currentVersion = rulesReport?.currentVersion || '202612251149'
     const dateText = formatUpdatedDate(rulesReport?.currentUpdatedAt)
     const hasUpdate = Boolean(rulesReport?.updateAvailable && rulesReport?.latestVersion)
-    const rulesCount = rulesReport?.rulesCount || 12
+    const rulesCount = rulesReport?.rulesCount || 18
 
     const progressPct = rulesProgress
         ? rulesProgress.phase === 'downloading' && rulesProgress.total > 0
@@ -48,10 +48,10 @@ export default function IranRulesPanel() {
                 <div className="settings-label">
                     <span className="settings-label-text" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Database size={15} aria-hidden="true" />
-                        <span>Iran Routing Rules</span>
+                        <span>Routing &amp; Security Rules</span>
                     </span>
                     <span className="settings-label-description">
-                        Government, banking &amp; payment sites go direct; other .ir &amp; domestic sites route by verified Iranian IP so foreign-hosted .ir domains stay on VPN.
+                        Powers precision Iran split tunneling (Gov/Bank/Pay + GeoIP), AdBlock, and Malware/Phishing filtering. Only enabled categories are loaded into RAM.
                     </span>
                 </div>
                 <button
@@ -68,7 +68,7 @@ export default function IranRulesPanel() {
             <div className="core-updates-list">
                 <div className="core-update-row">
                     <div className="core-update-meta" style={{ flexWrap: 'wrap' }}>
-                        <span className="core-update-name">GeoIP + Gov/Bank/Pay</span>
+                        <span className="core-update-name">GeoIP + Gov/Bank/Pay + AdBlock/Security</span>
                         <span className="core-version-pill">{currentVersion}</span>
                         <span className="update-message" style={{ fontSize: 11.5 }}>
                             {rulesCount} binary rule-sets{dateText ? ` · ${dateText}` : ''}

@@ -223,7 +223,7 @@ pub async fn vpn_connect(
     s.profile = Some(profile.clone());
 
     let protocol = profile.get("protocol").and_then(|v| v.as_str()).unwrap_or("vless");
-    let uses_singbox = ["vless", "vmess", "trojan", "shadowsocks", "hysteria2"].contains(&protocol);
+    let uses_singbox = crate::singbox::is_singbox_protocol(protocol);
     let requested_mode = profile.get("connectionMode").and_then(|v| v.as_str()).unwrap_or("vpn");
     let is_proxy_mode = uses_singbox && requested_mode == "proxy";
     if !uses_singbox && requested_mode == "proxy" {
@@ -330,10 +330,10 @@ pub async fn vpn_connect(
                     }
                 }
                 ActiveEngine::Singbox => {
-                    if protocol == "hysteria2" && profile.get("vpnCore").and_then(Value::as_str) == Some("xray") {
+                    if matches!(protocol, "hysteria2" | "tuic" | "anytls") && profile.get("vpnCore").and_then(Value::as_str) == Some("xray") {
                         let _ = app.emit("vpn:log", VpnLog {
                             level: "info".into(),
-                            message: "Hysteria2 uses sing-box core (Xray fallback)".into(),
+                            message: format!("{} uses sing-box core (Xray fallback)", protocol.to_uppercase()),
                             timestamp: chrono::Utc::now().timestamp_millis() as u64,
                         });
                     }
@@ -831,7 +831,7 @@ async fn batch_real_delay(app: &AppHandle, pings: &PingTestState, profiles: Vec<
     let _guard = pings.gate.try_lock().map_err(|_| "Another ping test is running")?;
     let generation = pings.generation.load(Ordering::SeqCst);
     let mut results = HashMap::new();
-    let v2_profiles: Vec<_> = profiles.iter().filter(|p| ["vless","vmess","trojan","shadowsocks","hysteria2"].contains(&p["protocol"].as_str().unwrap_or(""))).cloned().collect();
+    let v2_profiles: Vec<_> = profiles.iter().filter(|p| crate::singbox::is_singbox_protocol(p["protocol"].as_str().unwrap_or(""))).cloned().collect();
     let mut sb_profiles = Vec::new();
     let mut xray_profiles = Vec::new();
     for p in v2_profiles {

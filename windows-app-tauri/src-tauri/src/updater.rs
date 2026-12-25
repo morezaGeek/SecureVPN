@@ -113,13 +113,42 @@ fn verify_download(downloaded: u64, expected_size: u64, actual: &str, expected: 
 #[serde(rename_all = "camelCase")]
 struct Progress { downloaded: u64, total: u64, phase: &'static str }
 
+async fn file_matches_verified(path: &std::path::Path, expected_size: u64, expected_sha256: &str) -> bool {
+    let Ok(meta) = tokio::fs::metadata(path).await else { return false; };
+    if !meta.is_file() || meta.len() != expected_size {
+        return false;
+    }
+    let Ok(mut file) = tokio::fs::File::open(path).await else { return false; };
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut hash = Sha256::new();
+    let mut read_total: u64 = 0;
+    loop {
+        match file.read(&mut buffer).await {
+            Ok(0) => break,
+            Ok(n) => {
+                hash.update(&buffer[..n]);
+                read_total += n as u64;
+            }
+            Err(_) => return false,
+        }
+    }
+    read_total == expected_size && format!("{:x}", hash.finalize()) == expected_sha256
+}
+
 async fn download_installer(
     client: &Client, asset: &Asset, part: &std::path::Path,
     installer: &std::path::Path, on_progress: impl Fn(Progress),
 ) -> Result<(), String> {
     let expected = expected_hash(asset.digest.as_deref())?;
+    if asset.size == 0 || asset.size > MAX_SIZE { return Err("Invalid installer size".into()); }
+    // If this exact verified installer is already downloaded (for example, after an interrupted
+    // setup or cancelled UAC prompt), reuse it immediately without re-downloading or hitting
+    // Windows file-lock errors when overwriting a running Setup executable.
+    if file_matches_verified(installer, asset.size, &expected).await {
+        on_progress(Progress { downloaded: asset.size, total: asset.size, phase: "downloading" });
+        return Ok(());
+    }
     let result: Result<(), String> = async {
-        if asset.size == 0 || asset.size > MAX_SIZE { return Err("Invalid installer size".into()); }
         let last_percent = std::sync::atomic::AtomicU64::new(101);
         let _method = crate::update_transfer::download(client, &asset.browser_download_url, asset.size, part, asset.size >= 8*1024*1024, |downloaded| {
             let percent = downloaded*100/asset.size;
@@ -143,7 +172,13 @@ async fn download_installer(
         verify_download(downloaded, asset.size, &format!("{:x}",hash.finalize()), &expected)?;
         // A previous verified installer may exist after a cancelled installation.
         if tokio::fs::try_exists(installer).await.map_err(|e| e.to_string())? {
-            tokio::fs::remove_file(installer).await.map_err(|e| e.to_string())?;
+            if let Err(err) = tokio::fs::remove_file(installer).await {
+                return Err(if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    "Another Secure VPN Setup window is already open. Close it and retry.".into()
+                } else {
+                    err.to_string()
+                });
+            }
         }
         tokio::fs::rename(part, installer).await.map_err(|e| e.to_string())?;
         Ok(())
@@ -190,11 +225,17 @@ pub async fn app_install_update(app: AppHandle, update: State<'_, UpdateState>, 
         update.installing.store(false, Ordering::SeqCst);
         return Err(error);
     }
-    match std::process::Command::new(&installer).arg("/UPDATE").spawn() {
-        Ok(_) => { app.exit(0); Ok(()) }
+    // If an earlier Secure VPN Setup window is already open (e.g. behind another window),
+    // focus it cleanly instead of failing or launching a duplicate installer.
+    if crate::core_process::bring_setup_window_to_front() {
+        app.exit(0);
+        return Ok(());
+    }
+    match crate::core_process::launch_windows_installer(&installer, "/UPDATE") {
+        Ok(()) => { app.exit(0); Ok(()) }
         Err(error) => {
             update.installing.store(false, Ordering::SeqCst);
-            Err(format!("Could not start the installer: {error}"))
+            Err(error)
         }
     }
 }
@@ -263,6 +304,31 @@ mod tests {
         tokio::fs::remove_file(installer).await.unwrap();
         tokio::fs::remove_dir(dir).await.unwrap();
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reuses_existing_verified_installer_without_redownloading() {
+        let dir = std::env::temp_dir().join(format!("securevpn-reuse-test-{}", std::process::id()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let part = dir.join("setup.part");
+        let installer = dir.join("setup.exe");
+        let bytes = b"verified-installer-payload";
+        tokio::fs::write(&installer, bytes).await.unwrap();
+        let mut asset = release("3.0.0").assets.remove(0);
+        // Unreachable URL proves download_installer never touches the network when already verified.
+        asset.browser_download_url = "http://127.0.0.1:1/unreachable.exe".into();
+        asset.size = bytes.len() as u64;
+        asset.digest = Some(format!("sha256:{:x}", Sha256::digest(bytes)));
+        let saw_full = AtomicBool::new(false);
+        download_installer(&Client::new(), &asset, &part, &installer, |p| {
+            if p.downloaded == asset.size {
+                saw_full.store(true, Ordering::SeqCst);
+            }
+        }).await.unwrap();
+        assert!(saw_full.load(Ordering::SeqCst));
+        assert!(!part.exists());
+        tokio::fs::remove_file(installer).await.unwrap();
+        tokio::fs::remove_dir(dir).await.unwrap();
     }
 
     #[tokio::test]

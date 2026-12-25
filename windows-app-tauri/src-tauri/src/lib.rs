@@ -2,6 +2,7 @@ mod system_proxy;
 mod latency;
 mod update_transfer;
 mod commands;
+mod core_process;
 mod core_updater;
 mod rules_updater;
 pub mod iran_ips;
@@ -68,6 +69,10 @@ pub fn run() {
         .setup(|app| {
             // Restore original Windows proxy settings on startup (clean recovery after crash/power loss)
             crate::system_proxy::restore_system_proxy();
+            // Terminate any orphaned Secure VPN sing-box/xray left behind by an installer kill or crash
+            // (prevents BoltDB cache-file lock timeouts on first connect) and clean legacy install-dir cache.db.
+            crate::core_process::cleanup_orphaned_core_processes(&[]);
+            crate::core_process::cleanup_legacy_install_dir_cache_db();
 
             // Pre-fetch direct Original IP in parallel right at startup before the user connects.
             {

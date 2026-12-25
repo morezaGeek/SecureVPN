@@ -313,6 +313,13 @@ pub async fn vpn_connect(
 
     // Teardown any existing connection cleanly before starting the new one.
     kill_active_pids(&state).await;
+    {
+        let exclude = crate::core_process::snapshot_batch_test_pids();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::core_process::cleanup_orphaned_core_processes(&exclude);
+        })
+        .await;
+    }
     state.kill_switch.lock().await.take();
     if state.lan_fw_active.swap(false, Ordering::SeqCst) {
         let _ = tokio::task::spawn_blocking(remove_lan_firewall_rule_sync).await;
@@ -435,6 +442,19 @@ pub async fn vpn_connect(
                     timestamp: chrono::Utc::now().timestamp_millis() as u64,
                 });
             }
+            if let Some(chain_raw) = profile.get("chainEntryProfile").filter(|v| v.is_object()) {
+                let same_id = profile.get("id").and_then(Value::as_str).is_some()
+                    && profile.get("id") == chain_raw.get("id");
+                if !same_id {
+                    let chain_name = chain_raw.get("name").and_then(Value::as_str).unwrap_or("Relay");
+                    let target_name = profile.get("name").and_then(Value::as_str).unwrap_or("Server");
+                    let _ = app.emit("vpn:log", VpnLog {
+                        level: "info".into(),
+                        message: format!("Proxy Chaining / Relay active: entry via {} -> {}", chain_name, target_name),
+                        timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                    });
+                }
+            }
             let sb_bin = resolve_binary(&app, "singbox/sing-box.exe")?;
             let sb_ver = detect_core_version(&sb_bin).await.unwrap_or_else(|| "sing-box".into());
             let sb_config_path = std::env::temp_dir().join("secure-vpn-singbox.json");
@@ -493,12 +513,14 @@ pub async fn vpn_connect(
                         state.is_running.clone(), state.vpn_state.clone(),
                         state.session.clone(), session,
                     ).await?;
+                    crate::core_process::assign_pid_to_core_job(xray_pid);
 
                     match spawn_singbox(
                         app.clone(), sb_bin.clone(), sb_config_path, state.is_running.clone(),
                         state.vpn_state.clone(), state.session.clone(), session,
                     ).await {
                         Ok(sb_pid) => {
+                            crate::core_process::assign_pid_to_core_job(sb_pid);
                             let label = if is_proxy_mode {
                                 format!("Xray {} (System Proxy)", xray_ver)
                             } else {
@@ -532,6 +554,7 @@ pub async fn vpn_connect(
                         app.clone(), sb_bin.clone(), sb_config_path, state.is_running.clone(),
                         state.vpn_state.clone(), state.session.clone(), session,
                     ).await?;
+                    crate::core_process::assign_pid_to_core_job(sb_pid);
                     let label = if is_proxy_mode {
                         format!("sing-box {} (System Proxy)", sb_ver)
                     } else {
@@ -667,6 +690,7 @@ pub async fn vpn_connect(
                 app.clone(), bin_path, profile.clone(), None, state.is_running.clone(),
                 state.vpn_state.clone(), state.session.clone(), session,
             ).await?;
+            crate::core_process::assign_pid_to_core_job(oc_pid);
             state.openconnect_active.store(true, Ordering::SeqCst);
             Ok((oc_pid, vec![oc_pid], "OpenConnect".into(), None))
         }
@@ -1252,8 +1276,10 @@ async fn batch_real_delay(app: &AppHandle, pings: &PingTestState, profiles: Vec<
 
     let mut sb_child = None;
     let mut sb_config = None;
+    let mut _sb_pid_guard = None;
     let mut xray_child = None;
     let mut xray_config = None;
+    let mut _xray_pid_guard = None;
     let mut port_map = Vec::new();
     let mut next_port_hint: u16 = 11000;
 
@@ -1270,6 +1296,7 @@ async fn batch_real_delay(app: &AppHandle, pings: &PingTestState, profiles: Vec<
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         let mut runner = cmd.spawn().map_err(|e| format!("Failed to start sing-box test runner: {e}"))?;
+        let sb_guard = runner.id().map(crate::core_process::BatchTestPidGuard::register);
         let ready = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 if pings.generation.load(Ordering::SeqCst) != generation { return Err("Ping test cancelled".to_owned()); }
@@ -1285,6 +1312,7 @@ async fn batch_real_delay(app: &AppHandle, pings: &PingTestState, profiles: Vec<
         port_map.extend(sb_ports);
         sb_child = Some(runner);
         sb_config = Some(config);
+        _sb_pid_guard = sb_guard;
     }
 
     if !xray_profiles.is_empty() {
@@ -1299,6 +1327,7 @@ async fn batch_real_delay(app: &AppHandle, pings: &PingTestState, profiles: Vec<
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         let mut runner = cmd.spawn().map_err(|e| format!("Failed to start Xray test runner: {e}"))?;
+        let xr_guard = runner.id().map(crate::core_process::BatchTestPidGuard::register);
         let ready = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 if pings.generation.load(Ordering::SeqCst) != generation { return Err("Ping test cancelled".to_owned()); }
@@ -1315,6 +1344,7 @@ async fn batch_real_delay(app: &AppHandle, pings: &PingTestState, profiles: Vec<
         port_map.extend(xr_ports);
         xray_child = Some(runner);
         xray_config = Some(config);
+        _xray_pid_guard = xr_guard;
     }
 
     let urls = crate::latency::targets(test_url.as_deref());

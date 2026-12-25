@@ -987,14 +987,27 @@ pub async fn build_singbox_config_with_rules(
         extra_download_target = extra_dl;
     } else {
         let mut failover_built = false;
+        let chain_entry_id = profile
+            .get("chainEntryProfile")
+            .and_then(|c| c.get("id"))
+            .and_then(Value::as_str);
         if auto_failover {
             if let Some(candidates) = profile.get("failoverProfiles").and_then(Value::as_array) {
                 let mut deduped: Vec<Value> = Vec::new();
                 let mut seen_ids: Vec<String> = Vec::new();
-                let mut push_candidate = |cand: &Value| {
+                let mut push_candidate = |cand: &Value, is_primary: bool| {
                     let proto = cand.get("protocol").and_then(Value::as_str).unwrap_or("");
                     if !is_singbox_protocol(proto) || deduped.len() >= 16 {
                         return;
+                    }
+                    // When Relay / Proxy Chaining is active, exclude the entry relay itself from
+                    // the urltest exit pool so we never chain a server through itself.
+                    if !is_primary {
+                        if let (Some(cid), Some(cand_id)) = (chain_entry_id, cand.get("id").and_then(Value::as_str)) {
+                            if cid == cand_id {
+                                return;
+                            }
+                        }
                     }
                     let key = cand.get("id").and_then(Value::as_str)
                         .map(|s| s.to_string())
@@ -1004,9 +1017,9 @@ pub async fn build_singbox_config_with_rules(
                         deduped.push(cand.clone());
                     }
                 };
-                push_candidate(profile);
+                push_candidate(profile, true);
                 for cand in candidates {
-                    push_candidate(cand);
+                    push_candidate(cand, false);
                 }
                 if deduped.len() >= 2 {
                     let mut node_tags: Vec<String> = Vec::new();
@@ -1254,11 +1267,12 @@ pub async fn build_singbox_config_with_rules(
         }
     }
 
-    let server_domains: Vec<String> = server_targets
-        .iter()
-        .map(|(raw, _)| raw.clone())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let mut server_domains: Vec<String> = Vec::new();
+    for (raw, _) in &server_targets {
+        if !raw.is_empty() && !server_domains.iter().any(|d| d.eq_ignore_ascii_case(raw)) {
+            server_domains.push(raw.clone());
+        }
+    }
     let mut dns_rules = if server_domains.is_empty() {
         Vec::new()
     } else {
@@ -1412,8 +1426,13 @@ pub async fn build_singbox_config_with_rules(
             route_rules.extend(server_direct_rules(dl_host, dl_ip));
         }
     }
+    let mut seen_target_rules: Vec<(String, String)> = Vec::new();
     for (ref r_addr, ref r_ip) in &server_targets {
-        route_rules.extend(server_direct_rules(r_addr, r_ip));
+        let key = (r_addr.to_ascii_lowercase(), r_ip.to_ascii_lowercase());
+        if !seen_target_rules.contains(&key) {
+            seen_target_rules.push(key);
+            route_rules.extend(server_direct_rules(r_addr, r_ip));
+        }
     }
 
     if !custom_domains.is_empty() {
@@ -1633,6 +1652,8 @@ pub async fn build_singbox_config_with_rules(
         })
         .unwrap_or_default();
 
+    let cache_db_path = singbox_cache_db_path();
+
     // Build complete config conforming strictly to sing-box 1.12 - 1.14+ specifications
     let mut full_config = json!({
         "log": {
@@ -1660,6 +1681,7 @@ pub async fn build_singbox_config_with_rules(
             },
             "cache_file": {
                 "enabled": true,
+                "path": cache_db_path.to_string_lossy().replace('\\', "/"),
                 "store_fakeip": !is_proxy_mode
             }
         }
@@ -1678,6 +1700,15 @@ pub async fn build_singbox_config_with_rules(
     let config_str = serde_json::to_string_pretty(&full_config).map_err(|e| e.to_string())?;
     std::fs::write(config_path, config_str).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+fn singbox_cache_db_path() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("SecureVPN");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("singbox-cache.db")
 }
 
 fn is_noisy_singbox_log(line: &str) -> bool {
@@ -2722,5 +2753,77 @@ mod tests {
         assert!(rules_i.iter().any(|r| r["inbound"] == json!(["mixed-in", "lan-in"]) && r["outbound"] == "proxy"));
         assert!(rules_i.iter().any(|r| r["process_name"] == json!(["telegram.exe", "firefox.exe"]) && r["outbound"] == "proxy"));
         let _ = std::fs::remove_file(&p_incl);
+    }
+
+    #[tokio::test]
+    async fn cache_file_uses_writable_local_path_and_relay_excludes_entry_from_urltest() {
+        let bundled_core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/singbox/sing-box.exe");
+        let n1 = json!({
+            "id": "exit-de",
+            "protocol": "vless",
+            "serverAddress": "192.0.2.80",
+            "port": 443,
+            "singboxConfig": {
+                "uuid": "00000000-0000-4000-8000-000000000080",
+                "transport": "xhttp",
+                "mode": "stream-up",
+                "path": "/",
+                "security": "tls",
+                "sni": "de.example.com"
+            }
+        });
+        let n2 = json!({
+            "id": "exit-nl",
+            "protocol": "vless",
+            "serverAddress": "192.0.2.80",
+            "port": 443,
+            "singboxConfig": {
+                "uuid": "00000000-0000-4000-8000-000000000081",
+                "transport": "xhttp",
+                "mode": "stream-up",
+                "path": "/nl",
+                "security": "tls",
+                "sni": "nl.example.com"
+            }
+        });
+        let relay_fr = json!({
+            "id": "relay-fr",
+            "protocol": "vless",
+            "serverAddress": "192.0.2.82",
+            "port": 443,
+            "singboxConfig": {
+                "uuid": "00000000-0000-4000-8000-000000000082",
+                "transport": "xhttp",
+                "mode": "stream-up",
+                "path": "/",
+                "security": "tls",
+                "sni": "fr.example.com"
+            }
+        });
+        let mut primary = n1.clone();
+        primary["autoFailover"] = json!(true);
+        primary["failoverProfiles"] = json!([n1, n2, relay_fr.clone()]);
+        primary["chainEntryProfile"] = relay_fr;
+
+        let config_path = std::env::temp_dir().join(format!("securevpn-relay-urltest-{}.json", std::process::id()));
+        build_singbox_config(&primary, &config_path).await.unwrap();
+        if bundled_core.is_file() {
+            let check = Command::new(&bundled_core).args(["check", "-c"]).arg(&config_path).output().await.unwrap();
+            assert!(check.status.success(), "sing-box relay+urltest check failed: {}", String::from_utf8_lossy(&check.stderr));
+        }
+        let cfg: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+        let cache_path = cfg["experimental"]["cache_file"]["path"].as_str().unwrap();
+        assert!(cache_path.ends_with("/SecureVPN/singbox-cache.db"), "unexpected cache_file path: {cache_path}");
+        let outs = cfg["outbounds"].as_array().unwrap();
+        let urltest = outs.iter().find(|o| o["type"] == "urltest" && o["tag"] == "proxy").unwrap();
+        // relay-fr must be excluded from the urltest pool so it does not chain through itself
+        assert_eq!(urltest["outbounds"], json!(["node-0", "node-1"]));
+        assert_eq!(outs.iter().find(|o| o["tag"] == "node-0").unwrap()["detour"], "chain-entry");
+        assert_eq!(outs.iter().find(|o| o["tag"] == "node-1").unwrap()["detour"], "chain-entry");
+        assert!(outs.iter().find(|o| o["tag"] == "chain-entry").unwrap().get("detour").is_none());
+        // Deduplicated server_domains should only list 192.0.2.80 once
+        let dns_domains = cfg["dns"]["rules"][1]["domain"].as_array().unwrap();
+        assert_eq!(dns_domains.iter().filter(|d| d.as_str() == Some("192.0.2.80")).count(), 1);
+        let _ = std::fs::remove_file(&config_path);
     }
 }

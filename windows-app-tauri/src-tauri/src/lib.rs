@@ -36,6 +36,7 @@ pub fn run() {
         vpn_state: Arc::new(Mutex::new(VpnState::default())),
         active_pid: Arc::new(Mutex::new(None)),
         active_pids: Arc::new(Mutex::new(Vec::new())),
+        tracked_pids: Arc::new(std::sync::Mutex::new(Vec::new())),
         ipv6_block: Mutex::new(None),
         is_running: Arc::new(AtomicBool::new(false)),
         session: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -57,8 +58,8 @@ pub fn run() {
         .manage(rules_updater::RulesUpdateState::default())
         .manage(commands::PingTestState::default())
         .setup(|app| {
-            // Ensure system proxy is cleared on startup
-            commands::clear_app_system_proxy();
+            // Restore original Windows proxy settings on startup (clean recovery after crash/power loss)
+            crate::system_proxy::restore_system_proxy();
 
             // Pre-fetch direct Original IP in parallel right at startup before the user connects.
             {
@@ -114,7 +115,7 @@ pub fn run() {
                         show_main_window(app);
                     }
                     "quit" => {
-                        commands::clear_app_system_proxy();
+                        commands::shutdown_cleanup_sync(app);
                         app.exit(0);
                     }
                     "start_vpn" => {
@@ -150,9 +151,9 @@ pub fn run() {
             println!("Secure VPN Tauri Engine started successfully!");
             Ok(())
         })
-        .on_window_event(|_window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                commands::clear_app_system_proxy();
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+                commands::shutdown_cleanup_sync(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -184,6 +185,11 @@ pub fn run() {
             rules_updater::rules_check_updates,
             rules_updater::rules_install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+                commands::shutdown_cleanup_sync(app_handle);
+            }
+        });
 }

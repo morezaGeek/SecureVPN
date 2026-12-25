@@ -203,14 +203,15 @@ async function run(){
  assert.equal(checks,1);assert.equal(button(tree,'Checking…').props.disabled,true);
  await flush(()=>updatePending.shift()!(null));assert.ok(text(tree.toJSON()).includes('Up to date'));
  await flush(()=>button(tree,'Check for Updates').props.onClick());assert.equal(checks,2);
- await flush(()=>updatePending.shift()!({version:'2.0.38'}));assert.ok(button(tree,'Update'));
+ await flush(()=>updatePending.shift()!({version:'2.0.38'}));assert.ok(button(tree,'Update v2.0.38'));
  assert.equal(externalOpens,0,'Sidebar manual check must call updater instead of opening releases');
  assert.equal(installs,0,'Checking must not install automatically');
- await flush(()=>button(tree,'Update').props.onClick());assert.equal(installs,1);
+ await flush(()=>button(tree,'Update v2.0.38').props.onClick());assert.equal(installs,1);
  await flush(()=>tree.unmount());
- // Sidebar quick-connect button works from Profiles tab and stays synced with HomeScreen.
+ // Sidebar quick-connect button & VPN/Proxy mode switcher stay synced with HomeScreen.
  let sidebarConnectCalls = 0, sidebarDisconnectCalls = 0;
- (api as any).connect = async () => { sidebarConnectCalls++; return { success: true }; };
+ let connectedPayloads: any[] = [];
+ (api as any).connect = async (p: any) => { sidebarConnectCalls++; connectedPayloads.push(p); return { success: true }; };
  (api as any).disconnect = async () => { sidebarDisconnectCalls++; return { success: true }; };
  storage.set('vpn-last-screen', 'profiles');
  storage.set('vpn-selected-profile', 'gozar-1');
@@ -220,12 +221,26 @@ async function run(){
  assert.equal(sidebarBtn().props['aria-pressed'], false);
  assert.ok(text(sidebarBtn().children).includes('Connect'));
  assert.ok(text(sidebarBtn().children).includes('gozar-1'));
+ const modeButtons = (label: string) => app.root.findAllByType('button').filter((b: any) => b.props.className?.includes('mode-switcher-btn') && text(b.children).trim() === label);
+ assert.equal(modeButtons('VPN')[0].props['aria-pressed'], true, 'Connection mode defaults to VPN');
+ assert.equal(modeButtons('Proxy')[0].props['aria-pressed'], false);
+ await flush(() => modeButtons('Proxy')[0].props.onClick());
+ assert.equal(modeButtons('Proxy')[0].props['aria-pressed'], true, 'Selecting Proxy updates sidebar mode switcher');
+ assert.equal(JSON.parse(storage.get('vpn-settings')!).connectionMode, 'proxy', 'Proxy mode persists in settings');
  await flush(() => sidebarBtn().props.onClick());
  assert.equal(sidebarConnectCalls, 1);
+ assert.equal(connectedPayloads[0].connectionMode, 'proxy', 'Connecting in Proxy mode sends connectionMode=proxy');
  assert.equal(sidebarBtn().props['aria-pressed'], true);
  assert.ok(sidebarBtn().props.className.includes('connected'));
  assert.ok(text(sidebarBtn().children).includes('Connected'));
  await flush(() => button(app, 'Connection').props.onClick());
+ assert.equal(modeButtons('Proxy').length, 2, 'Both sidebar and HomeScreen render synced mode switcher');
+ assert.ok(modeButtons('Proxy').every((b: any) => b.props['aria-pressed'] === true), 'HomeScreen switcher stays synced with sidebar');
+ // Switching from Proxy back to VPN while connected re-applies live with connectionMode=vpn.
+ await flush(() => modeButtons('VPN')[1].props.onClick());
+ assert.equal(sidebarConnectCalls, 2);
+ assert.equal(connectedPayloads[1].connectionMode, 'vpn', 'Switching to VPN while connected sends connectionMode=vpn');
+ assert.ok(modeButtons('VPN').every((b: any) => b.props['aria-pressed'] === true));
  const homeBtn = () => app.root.findAllByType('button').find((b: any) => b.props.className?.includes('connection-button'))!;
  assert.ok(homeBtn().props.className.includes('connect-slider'), 'Home connect button uses sliding pill toggle');
  assert.ok(homeBtn().props.className.includes('connected'));

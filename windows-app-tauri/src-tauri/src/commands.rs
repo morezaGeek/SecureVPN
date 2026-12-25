@@ -16,6 +16,7 @@ pub struct AppState {
     pub vpn_state: Arc<Mutex<VpnState>>,
     pub active_pid: Arc<Mutex<Option<u32>>>,
     pub active_pids: Arc<Mutex<Vec<u32>>>,
+    pub tracked_pids: Arc<std::sync::Mutex<Vec<u32>>>,
     pub(crate) ipv6_block: Mutex<Option<Ipv6Block>>,
     pub is_running: Arc<AtomicBool>,
     pub session: Arc<AtomicU64>,
@@ -34,6 +35,33 @@ pub async fn kill_active_pids(state: &AppState) {
         let _ = hidden_command("taskkill")
             .args(["/F", "/T", "/PID", &pid.to_string()])
             .output();
+    }
+    if let Ok(mut tracked) = state.tracked_pids.lock() {
+        for pid in tracked.drain(..) {
+            let _ = hidden_command("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .output();
+        }
+    }
+}
+
+/// Synchronous cleanup safe to invoke from window close, tray quit, and process exit handlers.
+/// Always restores the user's original Windows proxy settings and kills running core processes.
+pub fn shutdown_cleanup_sync(app: &AppHandle) {
+    crate::system_proxy::restore_system_proxy();
+    if let Some(state) = app.try_state::<AppState>() {
+        state.session.fetch_add(1, Ordering::SeqCst);
+        state.is_running.store(false, Ordering::SeqCst);
+        if let Ok(mut tracked) = state.tracked_pids.lock() {
+            for pid in tracked.drain(..) {
+                let _ = hidden_command("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .output();
+            }
+        }
+        if let Ok(mut block) = state.ipv6_block.try_lock() {
+            block.take();
+        }
     }
 }
 
@@ -196,14 +224,27 @@ pub async fn vpn_connect(
 
     let protocol = profile.get("protocol").and_then(|v| v.as_str()).unwrap_or("vless");
     let uses_singbox = ["vless", "vmess", "trojan", "shadowsocks", "hysteria2"].contains(&protocol);
+    let requested_mode = profile.get("connectionMode").and_then(|v| v.as_str()).unwrap_or("vpn");
+    let is_proxy_mode = uses_singbox && requested_mode == "proxy";
+    if !uses_singbox && requested_mode == "proxy" {
+        let _ = app.emit("vpn:log", VpnLog {
+            level: "info".into(),
+            message: "OpenConnect requires VPN (TUN) mode; connecting with VPN adapter".into(),
+            timestamp: chrono::Utc::now().timestamp_millis() as u64,
+        });
+    }
+    if !is_proxy_mode {
+        crate::system_proxy::restore_system_proxy();
+    }
     state.is_running.store(true, Ordering::SeqCst);
 
     // Route setup/validation errors through the same state cleanup as spawn errors.
     let spawn_res: Result<(u32, Vec<u32>, String), String> = async {
         {
             let mut block = state.ipv6_block.lock().await;
+            // System Proxy mode does not create a TUN adapter or require IPv6 firewall blocking.
             // The legacy OpenConnect adapter configures only IPv4 on Windows.
-            if uses_singbox && prefer_ipv6(&profile) {
+            if is_proxy_mode || (uses_singbox && prefer_ipv6(&profile)) {
                 block.take();
             } else if block.is_none() {
                 *block = Some(Ipv6Block::install()?);
@@ -216,6 +257,7 @@ pub async fn vpn_connect(
             let sb_config_path = std::env::temp_dir().join("secure-vpn-singbox.json");
             let active_rules = crate::rules_updater::resolve_active_rules_dir(Some(&app));
             let active_rules_dir = active_rules.as_ref().map(|(p, _)| p.clone());
+            let mode_suffix = if is_proxy_mode { "System Proxy" } else { "WinTun" };
             if profile.get("bypassIranRoutes").and_then(Value::as_bool).unwrap_or(false) {
                 if let Some((ref dir, is_user)) = active_rules {
                     let ver = crate::rules_updater::read_manifest(dir)
@@ -233,7 +275,7 @@ pub async fn vpn_connect(
                 }
             }
 
-            match engine {
+            let started = match engine {
                 ActiveEngine::Xray => {
                     let xray_bin = resolve_binary(&app, "xray/xray.exe")?;
                     let xray_ver = detect_core_version(&xray_bin).await.unwrap_or_else(|| "Xray".into());
@@ -257,7 +299,7 @@ pub async fn vpn_connect(
 
                     let _ = app.emit("vpn:log", VpnLog {
                         level: "info".into(),
-                        message: format!("Core: Xray-core {} (upstream :{}) + sing-box {} (WinTun)", xray_ver, xray_port, sb_ver),
+                        message: format!("Core: Xray-core {} (upstream :{}) + sing-box {} ({})", xray_ver, xray_port, sb_ver, mode_suffix),
                         timestamp: chrono::Utc::now().timestamp_millis() as u64,
                     });
 
@@ -271,7 +313,14 @@ pub async fn vpn_connect(
                         app.clone(), sb_bin, sb_config_path, state.is_running.clone(),
                         state.vpn_state.clone(), state.session.clone(), session,
                     ).await {
-                        Ok(sb_pid) => Ok((sb_pid, vec![xray_pid, sb_pid], format!("Xray {} + sing-box TUN", xray_ver))),
+                        Ok(sb_pid) => {
+                            let label = if is_proxy_mode {
+                                format!("Xray {} (System Proxy)", xray_ver)
+                            } else {
+                                format!("Xray {} + sing-box TUN", xray_ver)
+                            };
+                            Ok((sb_pid, vec![xray_pid, sb_pid], label))
+                        }
                         Err(err) => {
                             let _ = hidden_command("taskkill")
                                 .args(["/F", "/T", "/PID", &xray_pid.to_string()])
@@ -290,7 +339,7 @@ pub async fn vpn_connect(
                     }
                     let _ = app.emit("vpn:log", VpnLog {
                         level: "info".into(),
-                        message: format!("Core: sing-box {} (WinTun)", sb_ver),
+                        message: format!("Core: sing-box {} ({})", sb_ver, mode_suffix),
                         timestamp: chrono::Utc::now().timestamp_millis() as u64,
                     });
                     build_singbox_config_with_rules(&profile, &sb_config_path, None, active_rules_dir.clone()).await?;
@@ -298,9 +347,52 @@ pub async fn vpn_connect(
                         app.clone(), sb_bin, sb_config_path, state.is_running.clone(),
                         state.vpn_state.clone(), state.session.clone(), session,
                     ).await?;
-                    Ok((sb_pid, vec![sb_pid], format!("sing-box {}", sb_ver)))
+                    let label = if is_proxy_mode {
+                        format!("sing-box {} (System Proxy)", sb_ver)
+                    } else {
+                        format!("sing-box {}", sb_ver)
+                    };
+                    Ok((sb_pid, vec![sb_pid], label))
                 }
+            }?;
+
+            if is_proxy_mode {
+                let bypass_private_ips = profile
+                    .get("bypassPrivateIps")
+                    .and_then(Value::as_bool)
+                    .or_else(|| profile.get("bypassIranRoutes").and_then(Value::as_bool))
+                    .unwrap_or(true);
+                let custom_domains: Vec<String> = profile
+                    .get("bypassDomains")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let custom_ips: Vec<String> = profile
+                    .get("bypassIps")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let bypass_list = crate::system_proxy::build_proxy_bypass_list(
+                    bypass_private_ips,
+                    &custom_domains,
+                    &custom_ips,
+                );
+                if let Err(err) = crate::system_proxy::enable_app_system_proxy(&bypass_list) {
+                    for pid in &started.1 {
+                        let _ = hidden_command("taskkill")
+                            .args(["/F", "/T", "/PID", &pid.to_string()])
+                            .output();
+                    }
+                    return Err(err);
+                }
+                let _ = app.emit("vpn:log", VpnLog {
+                    level: "info".into(),
+                    message: format!("Windows System Proxy active on {} (original settings backed up)", crate::system_proxy::APP_PROXY_ADDR),
+                    timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                });
             }
+
+            Ok(started)
         } else {
             let bin_path = resolve_binary(&app, "openconnect/openconnect.exe")?;
             let oc_pid = spawn_openconnect(
@@ -314,15 +406,23 @@ pub async fn vpn_connect(
     match spawn_res {
         Ok((pid, all_pids, core_label)) => {
             *pid_lock = Some(pid);
-            *pids_lock = all_pids;
+            *pids_lock = all_pids.clone();
+            if let Ok(mut tracked) = state.tracked_pids.lock() {
+                *tracked = all_pids;
+            }
             s.status = "connected".into();
-            s.stats.private_ip = "172.19.0.1".into();
+            s.stats.private_ip = if is_proxy_mode {
+                crate::system_proxy::APP_PROXY_ADDR.into()
+            } else {
+                "172.19.0.1".into()
+            };
             s.stats.connected_time = 0;
             s.stats.active_core = Some(core_label);
+            s.stats.connection_mode = Some(if is_proxy_mode { "proxy".into() } else { "vpn".into() });
             let _ = app.emit("vpn:stateChanged", s.clone());
 
-            if uses_singbox {
-                clear_app_system_proxy();
+            if uses_singbox && !is_proxy_mode {
+                crate::system_proxy::restore_system_proxy();
             }
 
 #[cfg(windows)]
@@ -387,10 +487,23 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                             return;
                         }
 
-                        let ip_info = tokio::task::spawn_blocking(|| {
-                            let res = ureq::get("http://ip-api.com/json/?fields=status,country,countryCode,query")
-                                .timeout(std::time::Duration::from_millis(3500))
-                                .call();
+                        let ip_info = tokio::task::spawn_blocking(move || {
+                            let res = if is_proxy_mode {
+                                let proxy_url = format!("http://{}", crate::system_proxy::APP_PROXY_ADDR);
+                                match ureq::Proxy::new(&proxy_url) {
+                                    Ok(proxy) => ureq::AgentBuilder::new()
+                                        .proxy(proxy)
+                                        .timeout(std::time::Duration::from_millis(4500))
+                                        .build()
+                                        .get("http://ip-api.com/json/?fields=status,country,countryCode,query")
+                                        .call(),
+                                    Err(_) => return None,
+                                }
+                            } else {
+                                ureq::get("http://ip-api.com/json/?fields=status,country,countryCode,query")
+                                    .timeout(std::time::Duration::from_millis(3500))
+                                    .call()
+                            };
                             if let Ok(r) = res {
                                 if let Ok(val) = r.into_json::<Value>() {
                                     if val.get("status").and_then(|v| v.as_str()) == Some("success") {
@@ -462,19 +575,21 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                         s.stats.total_uploaded = ul;
                         last_download = dl;
                         last_upload = ul;
-                    } else if let Some((cur_rx, cur_tx)) = get_windows_network_bytes() {
-                        let init_rx = initial_net_bytes.map(|(rx, _)| rx).unwrap_or(0);
-                        let init_tx = initial_net_bytes.map(|(_, tx)| tx).unwrap_or(0);
-                        if last_net_rx > 0 && cur_rx >= last_net_rx {
-                            s.stats.download_speed = ((cur_rx - last_net_rx) as f64 / dt) as u64;
+                    } else if !is_proxy_mode {
+                        if let Some((cur_rx, cur_tx)) = get_windows_network_bytes() {
+                            let init_rx = initial_net_bytes.map(|(rx, _)| rx).unwrap_or(0);
+                            let init_tx = initial_net_bytes.map(|(_, tx)| tx).unwrap_or(0);
+                            if last_net_rx > 0 && cur_rx >= last_net_rx {
+                                s.stats.download_speed = ((cur_rx - last_net_rx) as f64 / dt) as u64;
+                            }
+                            if last_net_tx > 0 && cur_tx >= last_net_tx {
+                                s.stats.upload_speed = ((cur_tx - last_net_tx) as f64 / dt) as u64;
+                            }
+                            s.stats.total_downloaded = cur_rx.saturating_sub(init_rx);
+                            s.stats.total_uploaded = cur_tx.saturating_sub(init_tx);
+                            last_net_rx = cur_rx;
+                            last_net_tx = cur_tx;
                         }
-                        if last_net_tx > 0 && cur_tx >= last_net_tx {
-                            s.stats.upload_speed = ((cur_tx - last_net_tx) as f64 / dt) as u64;
-                        }
-                        s.stats.total_downloaded = cur_rx.saturating_sub(init_rx);
-                        s.stats.total_uploaded = cur_tx.saturating_sub(init_tx);
-                        last_net_rx = cur_rx;
-                        last_net_tx = cur_tx;
                     }
 
                     let _ = app_stats.emit("vpn:stateChanged", s.clone());
@@ -484,6 +599,7 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
             Ok(json!({ "success": true }))
         }
         Err(e) => {
+            crate::system_proxy::restore_system_proxy();
             state.ipv6_block.lock().await.take();
             s.status = "error".into();
             state.is_running.store(false, Ordering::SeqCst);

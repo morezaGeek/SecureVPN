@@ -78,6 +78,7 @@ async fn fetch_releases(client: &Client) -> Result<Vec<Release>, String> {
     let mut response = client.get(format!("https://api.github.com/repos/{REPO}/releases?per_page=100"))
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("Cache-Control", "no-cache")
         .timeout(Duration::from_secs(25))
         .send().await.map_err(|e| format!("Could not reach GitHub: {e}"))?
         .error_for_status().map_err(|e| format!("GitHub update check failed: {e}"))?;
@@ -171,6 +172,14 @@ pub async fn app_install_update(app: AppHandle, update: State<'_, UpdateState>, 
     tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
     let part = dir.join(format!("SecureVPN-v{}-Setup.part", info.version));
     let installer = dir.join(&asset.name);
+    if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            if path != installer && path != part {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+        }
+    }
     download_installer(&client, &asset, &part, &installer, |progress| {
         let _ = app.emit("app:updateProgress", progress);
     }).await?;

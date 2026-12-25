@@ -4,7 +4,7 @@ import { useUpdates } from '../context/UpdateContext'
 export default function UpdateButton({ compact = false }: { compact?: boolean }) {
     const { available, checking, checked, phase, percent, error, check, install } = useUpdates()
     const busy = phase !== 'idle'
-    const label = phase === 'downloading' ? `${percent}%` : phase === 'installing' ? 'Installing…' : checking ? 'Checking…' : available ? (compact ? 'Update' : `Install v${available.version}`) : 'Check for Updates'
+    const label = phase === 'downloading' ? `${percent}%` : phase === 'installing' ? 'Installing…' : checking ? 'Checking…' : available ? (compact ? `Update v${available.version}` : `Install v${available.version}`) : 'Check for Updates'
     return <div className={compact ? 'update-footer-control' : 'update-settings-control'}>
         <button
             className={compact ? `update-sidebar-button ${available ? 'available' : ''}` : 'btn btn-secondary'}

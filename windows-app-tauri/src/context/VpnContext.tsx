@@ -586,6 +586,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     preferIpv6: activeSettings.preferIpv6,
                     openConnectServerDns: activeSettings.openConnectServerDns,
                     vpnCore: activeSettings.vpnCore || 'auto',
+                    connectionMode: activeSettings.connectionMode || 'vpn',
                     singboxConfig: effective.singboxConfig ? {
                         ...effective.singboxConfig,
                         mtu: activeSettings.mtuSize, // Pass MTU from app settings
@@ -803,8 +804,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
         const merged = { ...previous, ...newSettings }
         settingsRef.current = merged
         setSettings(merged)
-        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore']
+        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore', 'connectionMode']
         if (!changed.some(key => routingKeys.includes(key)) || connectionStateRef.current !== 'connected' || !window.electronAPI) return true
+        const onlyModeChanged = changed.length === 1 && changed[0] === 'connectionMode'
+        if (onlyModeChanged && currentProfileRef.current?.protocol === 'openconnect') return true
         pendingRouting.current = merged
         if (applyingRouting.current) return applyingRouting.current
         const apply = (async () => {
@@ -823,12 +826,28 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     preferIpv6: snapshot.preferIpv6,
                     openConnectServerDns: snapshot.openConnectServerDns,
                     vpnCore: snapshot.vpnCore || 'auto',
+                    connectionMode: snapshot.connectionMode || 'vpn',
                     singboxConfig: profile.singboxConfig ? { ...profile.singboxConfig, ...routing, mtu: snapshot.mtuSize, tunStack: snapshot.tunStack } : undefined }
                 try {
-                    addLog({ profileId: profile.id, profileName: profile.name, level: 'info', message: 'Applying updated bypass rules...' })
+                    const modeChanged = changed.includes('connectionMode')
+                    addLog({
+                        profileId: profile.id,
+                        profileName: profile.name,
+                        level: 'info',
+                        message: modeChanged
+                            ? `Switching connection mode to ${snapshot.connectionMode === 'proxy' ? 'System Proxy' : 'VPN (TUN)'}...`
+                            : 'Applying updated bypass rules...'
+                    })
                     const result = await window.electronAPI!.connect(enriched)
                     if (!result.success) throw new Error(result.error || 'Could not apply routing settings')
-                    addLog({ profileId: profile.id, profileName: profile.name, level: 'success', message: 'Bypass settings applied to active connection' })
+                    addLog({
+                        profileId: profile.id,
+                        profileName: profile.name,
+                        level: 'success',
+                        message: modeChanged
+                            ? `Switched to ${snapshot.connectionMode === 'proxy' ? 'System Proxy (127.0.0.1:2080)' : 'VPN (TUN)'} mode`
+                            : 'Bypass settings applied to active connection'
+                    })
                 } catch (error) {
                     succeeded = false
                     pendingRouting.current = null

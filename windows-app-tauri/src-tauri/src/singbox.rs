@@ -606,7 +606,8 @@ pub async fn build_singbox_config_with_rules(
     let dns_strategy = if prefer_ipv6 { "prefer_ipv6" } else { "ipv4_only" };
     let dns_url = profile.get("tunnelDnsUrl").and_then(Value::as_str).unwrap_or(DEFAULT_TUNNEL_DNS_URL);
     let proxy_dns = tunnel_dns_server(dns_url)?;
-    let use_fake_ip = profile.get("tunnelDnsFakeIp").and_then(Value::as_bool).unwrap_or(false);
+    let is_proxy_mode = profile.get("connectionMode").and_then(Value::as_str) == Some("proxy");
+    let use_fake_ip = !is_proxy_mode && profile.get("tunnelDnsFakeIp").and_then(Value::as_bool).unwrap_or(false);
     let is_xray_bridge = xray_upstream.is_some();
     let (raw_server_address, server_ip, outbound, extra_download_target) =
         if let Some((raw_addr, ip, socks_port, extra_dl)) = xray_upstream {
@@ -826,9 +827,11 @@ pub async fn build_singbox_config_with_rules(
             "action": "sniff",
             "sniffer": ["http", "tls", "quic"]
         }),
-        json!({ "port": 53, "action": "hijack-dns" }),
-        json!({ "protocol": "dns", "action": "hijack-dns" }),
     ];
+    if !is_proxy_mode {
+        route_rules.push(json!({ "port": 53, "action": "hijack-dns" }));
+        route_rules.push(json!({ "protocol": "dns", "action": "hijack-dns" }));
+    }
     if !prefer_ipv6 {
         route_rules.insert(0, json!({ "ip_version": 6, "action": "reject" }));
     }
@@ -908,32 +911,44 @@ pub async fn build_singbox_config_with_rules(
     if prefer_ipv6 {
         tun_addresses.push(TUN_IPV6_ADDRESS);
     }
-    route_rules.push(json!({ "ip_cidr": ["198.18.0.0/15"], "outbound": "proxy" }));
+    if !is_proxy_mode {
+        route_rules.push(json!({ "ip_cidr": ["198.18.0.0/15"], "outbound": "proxy" }));
+    }
 
-    // Build complete config conforming strictly to sing-box 1.12 - 1.14+ specifications
-    let mut full_config = json!({
-        "log": {
-            "level": "error",
-            "timestamp": true
-        },
-        "dns": {
-            "servers": [
-                {
-                    "type": "fakeip",
-                    "tag": "fakeip",
-                    "inet4_range": "198.18.0.0/15"
-                },
-                proxy_dns,
-                {
-                    "type": "local",
-                    "tag": "direct-dns"
-                }
-            ],
-            "rules": dns_rules,
-            "final": "proxy-dns",
-            "strategy": dns_strategy
-        },
-        "inbounds": [
+    let dns_servers = if is_proxy_mode {
+        json!([
+            proxy_dns,
+            {
+                "type": "local",
+                "tag": "direct-dns"
+            }
+        ])
+    } else {
+        json!([
+            {
+                "type": "fakeip",
+                "tag": "fakeip",
+                "inet4_range": "198.18.0.0/15"
+            },
+            proxy_dns,
+            {
+                "type": "local",
+                "tag": "direct-dns"
+            }
+        ])
+    };
+
+    let mixed_inbound = json!({
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": crate::system_proxy::APP_PROXY_PORT
+    });
+
+    let inbounds = if is_proxy_mode {
+        json!([mixed_inbound])
+    } else {
+        json!([
             {
                 "type": "tun",
                 "tag": "tun-in",
@@ -946,13 +961,23 @@ pub async fn build_singbox_config_with_rules(
                 "endpoint_independent_nat": true,
                 "route_exclude_address": route_exclude_addresses
             },
-            {
-                "type": "mixed",
-                "tag": "mixed-in",
-                "listen": "127.0.0.1",
-                "listen_port": 2080
-            }
-        ],
+            mixed_inbound
+        ])
+    };
+
+    // Build complete config conforming strictly to sing-box 1.12 - 1.14+ specifications
+    let mut full_config = json!({
+        "log": {
+            "level": "error",
+            "timestamp": true
+        },
+        "dns": {
+            "servers": dns_servers,
+            "rules": dns_rules,
+            "final": "proxy-dns",
+            "strategy": dns_strategy
+        },
+        "inbounds": inbounds,
         "outbounds": [
             outbound,
             { "type": "direct", "tag": "direct" },
@@ -971,7 +996,7 @@ pub async fn build_singbox_config_with_rules(
             },
             "cache_file": {
                 "enabled": true,
-                "store_fakeip": true
+                "store_fakeip": !is_proxy_mode
             }
         }
     });
@@ -1076,11 +1101,34 @@ pub async fn spawn_singbox(
         }
     });
 
-    // Check if sing-box died immediately on startup (e.g. invalid config or port collision)
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    if let Ok(Some(status)) = child.try_wait() {
-        is_running.store(false, Ordering::SeqCst);
-        return Err(format!("sing-box terminated immediately (exit code: {})", status));
+    // Wait until sing-box mixed proxy inbound is listening (up to 3s) or catches immediate crash
+    let ready = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!("sing-box terminated immediately (exit code: {})", status));
+            }
+            if tokio::net::TcpStream::connect(("127.0.0.1", crate::system_proxy::APP_PROXY_PORT))
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    match ready {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            is_running.store(false, Ordering::SeqCst);
+            return Err(err);
+        }
+        Err(_) => {
+            if let Ok(Some(status)) = child.try_wait() {
+                is_running.store(false, Ordering::SeqCst);
+                return Err(format!("sing-box terminated immediately (exit code: {})", status));
+            }
+        }
     }
 
     // Background monitor task
@@ -1671,6 +1719,62 @@ mod tests {
                     && r.get("type").and_then(Value::as_str) == Some("logical")
             }));
 
+            let _ = std::fs::remove_file(&config_path);
+        }
+    }
+
+    #[tokio::test]
+    async fn system_proxy_mode_omits_tun_and_validates_with_bundled_singbox() {
+        let bundled_core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/singbox/sing-box.exe");
+        for use_xray_bridge in [false, true] {
+            let config_path = std::env::temp_dir().join(format!(
+                "securevpn-sysproxy-test-{}-{}.json",
+                std::process::id(),
+                use_xray_bridge
+            ));
+            let profile = json!({
+                "protocol": "vless",
+                "serverAddress": "192.0.2.1",
+                "port": 443,
+                "connectionMode": "proxy",
+                "bypassIranRoutes": true,
+                "bypassPrivateIps": true,
+                "tunnelDnsFakeIp": true,
+                "singboxConfig": {
+                    "uuid": "00000000-0000-4000-8000-000000000001",
+                    "transport": "tcp",
+                    "security": "tls"
+                }
+            });
+            let upstream = if use_xray_bridge {
+                Some(("192.0.2.1".to_string(), "192.0.2.1".to_string(), 20810u16, None))
+            } else {
+                None
+            };
+            build_singbox_config_with_upstream(&profile, &config_path, upstream).await.unwrap();
+            if bundled_core.is_file() {
+                let check = Command::new(&bundled_core)
+                    .args(["check", "-c"])
+                    .arg(&config_path)
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(
+                    check.status.success(),
+                    "sing-box check failed (proxy mode, xray_bridge={use_xray_bridge}): {}",
+                    String::from_utf8_lossy(&check.stderr)
+                );
+            }
+            let config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+            let inbounds = config["inbounds"].as_array().unwrap();
+            assert_eq!(inbounds.len(), 1, "System proxy mode must only create mixed-in (no TUN)");
+            assert_eq!(inbounds[0]["type"], "mixed");
+            assert_eq!(inbounds[0]["listen_port"], crate::system_proxy::APP_PROXY_PORT);
+            assert_eq!(config["experimental"]["cache_file"]["store_fakeip"], false);
+            assert!(
+                !config["dns"]["servers"].as_array().unwrap().iter().any(|s| s["type"] == "fakeip"),
+                "System proxy mode must not configure FakeIP"
+            );
             let _ = std::fs::remove_file(&config_path);
         }
     }

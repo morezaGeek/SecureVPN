@@ -2345,3 +2345,108 @@ dialog.oc-group-dialog::backdrop {
   font-size: 13px;
   color: var(--text-muted);
 }
+
+/* ===== VPN / System Proxy Connection Mode Switcher ===== */
+.mode-switcher-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.mode-switcher-wrap.compact {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+.mode-switcher {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color-strong);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.mode-switcher-compact {
+  width: 100%;
+  border-radius: 10px;
+}
+
+.mode-switcher-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 30px;
+  padding: 5px 16px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.mode-switcher-compact .mode-switcher-btn {
+  min-block-size: 28px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+
+.mode-switcher-btn:hover:not(:disabled):not(.active) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.mode-switcher-btn:focus-visible {
+  outline: 2px solid var(--border-color-focus);
+  outline-offset: 2px;
+}
+
+.mode-switcher-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.mode-switcher-btn.active.vpn-active {
+  background: var(--accent-primary);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
+}
+
+.mode-switcher-btn.active.proxy-active {
+  background: #0d9488;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 2px 8px rgba(13, 148, 136, 0.35);
+}
+
+.mode-switcher-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+[data-theme="light"] .mode-switcher {
+  background: #eef2f7;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+@media (forced-colors: active) {
+  .mode-switcher-btn.active {
+    border: 2px solid Highlight;
+  }
+}
+

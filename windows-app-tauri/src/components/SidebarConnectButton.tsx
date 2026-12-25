@@ -3,11 +3,14 @@ import { Power } from 'lucide-react'
 import { useVpn } from '../context/VpnContext'
 import { detectCountryCode, stripFlagEmojis } from '../utils/flags'
 import { getFlag } from './Flags'
+import ConnectionModeSwitcher from './ConnectionModeSwitcher'
 
 export default function SidebarConnectButton() {
     const {
         connectionState,
         currentProfile,
+        settings,
+        stats,
         connect,
         disconnect,
         isFetchingOpenConnectGroups
@@ -56,16 +59,22 @@ export default function SidebarConnectButton() {
         ? (currentCc ? stripFlagEmojis(currentProfile.name) : currentProfile.name)
         : 'Select a profile'
 
+    const activeMode = connectionState === 'connected'
+        ? (stats.connectionMode || (currentProfile?.protocol === 'openconnect' ? 'vpn' : settings.connectionMode || 'vpn'))
+        : (settings.connectionMode || 'vpn')
+    const modeName = activeMode === 'proxy' ? 'Proxy' : 'VPN'
+
     const actionTooltip = !currentProfile && connectionState === 'disconnected'
         ? 'Select a profile first'
         : isConnected
-            ? `Disconnect from ${currentProfile?.name || 'VPN'}`
+            ? `Disconnect ${modeName} (${currentProfile?.name || 'Active'})`
             : connectionState === 'connecting'
                 ? 'Cancel connection'
-                : `Connect to ${currentProfile?.name || 'VPN'}`
+                : `Connect via ${modeName} (${currentProfile?.name || 'Selected'})`
 
     return (
         <div className="sidebar-connect">
+            <ConnectionModeSwitcher compact />
             <button
                 type="button"
                 className={`sidebar-connect-card ${stateClass}`}

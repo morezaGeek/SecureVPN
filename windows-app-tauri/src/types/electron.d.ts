@@ -12,6 +12,7 @@ export interface VpnState {
         mtu?: number
         transportProtocol?: 'TCP' | 'UDP/DTLS'
         activeCore?: string
+        connectionMode?: 'vpn' | 'proxy'
     }
 }
 

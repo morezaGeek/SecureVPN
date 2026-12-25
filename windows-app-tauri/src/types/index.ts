@@ -14,6 +14,7 @@ export const PROTOCOL_INFO: Record<VpnProtocol, { displayName: string; descripti
 export type SingboxTransport = 'tcp' | 'ws' | 'grpc' | 'httpupgrade' | 'xhttp'
 export type SingboxSecurity = 'none' | 'tls' | 'reality'
 export type VpnCorePreference = 'auto' | 'singbox' | 'xray'
+export type ConnectionMode = 'vpn' | 'proxy'
 
 // sing-box specific profile configuration
 export interface SingboxProfile {
@@ -141,6 +142,7 @@ export interface ConnectionStats {
     mtu: number
     transportProtocol?: 'TCP' | 'UDP/DTLS'
     activeCore?: string
+    connectionMode?: ConnectionMode
 }
 
 // Connection info
@@ -194,6 +196,7 @@ export interface AppSettings {
     openConnectServerDns: boolean
     forceXhttpStreamUp: boolean
     vpnCore: VpnCorePreference
+    connectionMode: ConnectionMode
 }
 
 export const DEFAULT_TUNNEL_DNS_URL = 'https://8.8.8.8/dns-query'
@@ -267,7 +270,8 @@ export function createDefaultSettings(): AppSettings {
         preferIpv6: false,
         openConnectServerDns: false,
         forceXhttpStreamUp: true,
-        vpnCore: 'auto'
+        vpnCore: 'auto',
+        connectionMode: 'vpn'
     }
 }
 

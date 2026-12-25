@@ -7,6 +7,7 @@ import { useEffect, useState, useRef, useCallback, type CSSProperties, type Poin
 import { orderProfilesBySubscription } from '../utils/profilePresentation'
 import ProfilePicker from '../components/ProfilePicker'
 import SubscriptionBadge from '../components/SubscriptionBadge'
+import ConnectionModeSwitcher from '../components/ConnectionModeSwitcher'
 
 type LatencyTestMode = 'manual' | '1s' | '5s' | '30s' | '60s'
 
@@ -33,7 +34,7 @@ const CONNECTED_SPARKLES: Array<{ top: string; left: string; size: number; tail:
 ]
 
 export default function HomeScreen() {
-    const { connectionState, currentProfile, stats, originalIp, profiles, subscriptions, selectProfile, connect, disconnect, isFetchingOpenConnectGroups } = useVpn()
+    const { connectionState, currentProfile, stats, originalIp, profiles, subscriptions, settings, selectProfile, connect, disconnect, isFetchingOpenConnectGroups } = useVpn()
     const orderedProfiles = orderProfilesBySubscription(profiles, subscriptions)
     const [latency, setLatency] = useState<number | null>(null)
     const [isTestingLatency, setIsTestingLatency] = useState(false)
@@ -251,6 +252,9 @@ export default function HomeScreen() {
         : ''
     const resolvedLocationCode = stats.countryCode || currentProfileCc
     const resolvedLocationName = stats.countryName || (resolvedLocationCode ? getCountryName(resolvedLocationCode) : 'Location')
+    const activeConnectionMode = connectionState === 'connected'
+        ? (stats.connectionMode || (currentProfile?.protocol === 'openconnect' ? 'vpn' : settings.connectionMode || 'vpn'))
+        : (settings.connectionMode || 'vpn')
     const sliderStyle = dragOffset !== null
         ? ({ '--slider-x': `${dragOffset}px` } as CSSProperties)
         : undefined
@@ -267,6 +271,7 @@ export default function HomeScreen() {
 
             {/* Connection Slider Toggle Area */}
             <div className="connection-button-container">
+                <ConnectionModeSwitcher />
                 <button
                     type="button"
                     className={getButtonClass()}
@@ -412,7 +417,9 @@ export default function HomeScreen() {
                     <div className="stat-card stat-card-compact">
                         <Globe size={12} className="stat-icon stat-icon-compact" />
                         <div className="stat-value-xs">{stats.publicIp || stats.privateIp || '—'}</div>
-                        <div className="stat-label-compact">{stats.publicIp ? 'Public IP' : 'VPN IP'}</div>
+                        <div className="stat-label-compact">
+                            {stats.publicIp ? 'Public IP' : (activeConnectionMode === 'proxy' ? 'Local Proxy' : 'VPN IP')}
+                        </div>
                     </div>
                     <div className="stat-card stat-card-compact">
                         <MapPin size={12} className="stat-icon stat-icon-compact" />
@@ -437,6 +444,13 @@ export default function HomeScreen() {
                             <span className="stat-label-compact" style={{ fontSize: '11px', marginTop: 0 }}>Original IP:</span>
                             <span className="stat-value-xs" style={{ fontSize: '12px' }}>{originalIp || '—'}</span>
                         </span>
+                        {activeConnectionMode === 'proxy' && (
+                            <span className="session-meta-item session-meta-divider">
+                                <Globe size={13} className="stat-icon stat-icon-compact" style={{ marginBottom: 0 }} aria-hidden="true" />
+                                <span className="stat-label-compact" style={{ fontSize: '11px', marginTop: 0 }}>System Proxy:</span>
+                                <span className="stat-value-xs" style={{ fontSize: '12px' }}>{stats.privateIp || '127.0.0.1:2080'}</span>
+                            </span>
+                        )}
                         {stats.activeCore && (
                             <span className="session-meta-item session-meta-divider">
                                 <Cpu size={13} className="stat-icon stat-icon-compact" style={{ marginBottom: 0 }} aria-hidden="true" />

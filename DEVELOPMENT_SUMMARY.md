@@ -1,4 +1,6 @@
-> وضعیت فعلی 2026-12-25: **فاز ۱ نقشه راه جامع** روی هر دو پلتفرم کامل و منتشر شد: نسخهٔ **Windows `v2.0.55`** (مخزن `morezaGeek/SecureVPN`، کامیت `d568549`، [ریلیز v2.0.55](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.55)؛ شامل قابلیت‌های فاز ۱ از `v2.0.54` به‌علاوه قفل‌شدن انتخابگر VPN/Proxy در زمان اتصال) و نسخهٔ **Android `1.1.24` (`versionCode 29`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `e036853`، [ریلیز v1.1.24](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.24) + باندل آماده گوگل‌پلی `SecureVPN-Play-1.1.24/SecureVPN-1.1.24-play.aab`).
+> وضعیت فعلی 2026-12-26: **تمامی فازهای ۱ تا ۶ نقشه راه جامع به‌همراه کلاینت بومی IKEv2** روی هر دو پلتفرم کامل، تست و روی GitHub منتشر شدند: نسخهٔ **Windows `v2.0.56`** (مخزن `morezaGeek/SecureVPN`، کامیت `cb4b1fe`، [ریلیز v2.0.56](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.56)) و نسخهٔ **Android `1.1.25` (`versionCode 30`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `81f5f56`، [ریلیز v1.1.25](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.25) — بدون آپلود گوگل‌پلی بنا به درخواست کاربر).
+
+> وضعیت تاریخی 2026-12-25: **فاز ۱ نقشه راه جامع** روی هر دو پلتفرم کامل و منتشر شد: نسخهٔ **Windows `v2.0.55`** (مخزن `morezaGeek/SecureVPN`، کامیت `d568549`، [ریلیز v2.0.55](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.55)؛ شامل قابلیت‌های فاز ۱ از `v2.0.54` به‌علاوه قفل‌شدن انتخابگر VPN/Proxy در زمان اتصال) و نسخهٔ **Android `1.1.24` (`versionCode 29`)** (مخزن `morezaGeek/SecureVPN-Android`، کامیت `e036853`، [ریلیز v1.1.24](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.24) + باندل آماده گوگل‌پلی `SecureVPN-Play-1.1.24/SecureVPN-1.1.24-play.aab`).
 
 > وضعیت تاریخی 2026-12-25 (پیش از فاز ۱): نسخهٔ **Windows `v2.0.53`** (مخزن `morezaGeek/SecureVPN`، کامیت `d893513`، [ریلیز v2.0.53](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.53)) با انتخابگر هماهنگ **VPN / Proxy** در سایدبار و صفحه اصلی و مدیریت کامل System Proxy ویندوز منتشر شد؛ نسخهٔ **Android `1.1.23` (`versionCode 28`)** نیز روی GitHub و Google Play Internal Testing منتشر شد.
 
@@ -26,6 +28,39 @@
 > ۴. **درخواست کاربر برای نسخهٔ بعد Windows، 2026-10-04:** ابتدا سورس و ریلیز نسخهٔ جدید را روی GitHub منتشر کن؛ سپس از داخل نسخهٔ نصب‌شده (اکنون2.0.36) نشان Update و مسیر دانلود/نصب را تست کن. پیش از این آزمون نسخهٔ جدید را دستی نصب نکن. ترتیب و معیارهای تأیید در GITHUB_PUBLISH.md ثبت شده‌اند.
 
 > **دسترسی GitHub، به‌روزرسانی2026-10-03:** توکن معتبر جدید فقط در فایل محلی `scratch/github-token.private.txt` است؛ برای Antigravity، مسیر و روش انتشار در [GITHUB_PUBLISH.md](GITHUB_PUBLISH.md) ثبت شده‌اند. مقدار توکن وارد Git نشود؛ از توکن‌های قدیمی یا credential store استفاده نشود.
+
+## Windows v2.0.56 & Android 1.1.25 (versionCode 30) — تکمیل کامل فازهای ۲ تا ۶ + کلاینت بومی IKEv2، 2026-12-26
+- **فاز ۲ — Failover هوشمند (`urltest`) و اتصال خودکار (هر دو پلتفرم):**
+  - ساخت خودکار گروه `urltest` با تگ `proxy` روی حداکثر ۱۶ سرور هم‌اشتراک (`sing-box 1.14`، `interval: "3m"`، `tolerance: 50`، `interrupt_exist_connections: false`، با پشتیبانی از ترکیب WireGuard endpoints و سایر پروتکل‌ها و exclude کامل IP تمام سرورها) در [`singbox.rs`](windows-app-tauri/src-tauri/src/singbox.rs) و [`SingBoxConfigGenerator.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/singbox/SingBoxConfigGenerator.kt).
+  - اتصال خودکار هنگام اجرا (`Auto-Connect`) در هر دو پلتفرم + اتصال خودکار پس از بوت دستگاه در اندروید ([`BootConnectReceiver.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/BootConnectReceiver.kt)).
+- **فاز ۳ — ضدسانسور TLS Fragment و زنجیره‌سازی پروکسی / WARP Relay (هر دو پلتفرم):**
+  - پیاده‌سازی بومی `tls.fragment` (`fragment_fallback_delay: "500ms"`، `record_fragment`) در `sing-box 1.14` و `streamSettings.finalmask.tcp` (`type: "fragment"`) در `Xray-core 26.12` ([`xray.rs`](windows-app-tauri/src-tauri/src/xray.rs)، [`XrayConfigGenerator.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/xray/XrayConfigGenerator.kt)).
+  - زنجیره‌سازی چندمرحله‌ای (`detour: "chain-entry"` در sing-box و `sockopt.dialerProxy: "chain-entry"` در Xray) برای عبور خروج WARP/WireGuard یا سرور دوم از سرور ورودی.
+- **فاز ۴ — هم‌ترازی شبکه پلتفرم‌ها + کلاینت بومی IKEv2 / IPsec:**
+  - **ویندوز:**
+    - **Dynamic WFP Kill Switch** ([`kill_switch.rs`](windows-app-tauri/src-tauri/src/kill_switch.rs)) با `FWPM_SESSION_FLAG_DYNAMIC` (مسدودسازی ترافیک غیر-VPN در سطح کرنل ویندوز، بازشدن خودکار اینترنت هنگام خروج یا کرش برنامه).
+    - **Allow LAN (`0.0.0.0:<port>`)** با مدیریت خودکار قانون فایروال Private و نمایش IP شبکه محلی (`get_local_lan_ips`).
+    - **Per-App Split Tunneling** در حالت‌های `Exclude` و `Include-only` (`process_name` / `process_path` با نگه‌داشتن `mixed-in` / `lan-in` روی `proxy`) + انتخابگر زنده برنامه‌های در حال اجرا (`list_running_apps`).
+    - **کلاینت بومی Windows RAS IKEv2** ([`ikev2.rs`](windows-app-tauri/src-tauri/src/ikev2.rs)) با `Add-VpnConnection -TunnelType Ikev2 -AuthenticationMethod Eap`، تنظیمات رمزنگاری مدرن `AES256/SHA256/Group14/PFS2048`، `rasdial.exe`، مانیتور زنده ترافیک/وضعیت و پارسر/اشتراک‌گذاری `ikev2://`.
+  - **اندروید:**
+    - **دامنه‌ها و IPهای بایپس سفارشی** ([`BypassRouting.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/singbox/BypassRouting.kt)، [`SettingsScreen.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/ui/screens/SettingsScreen.kt)) با اعمال زنده در لایه DNS و Route.
+    - **کلاینت بومی Android 11+ IKEv2 / IPsec** ([`Ikev2Engine.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/ikev2/Ikev2Engine.kt)) مبتنی بر `android.net.VpnManager` و `Ikev2VpnProfile` با پشتیبانی از هر دو حالت **EAP-MSCHAPv2** و **PSK** و لینک `ikev2://`.
+- **فاز ۵ — تاریخچه مصرف، QR آفلاین، Quick Settings Tile و بکاپ رمزنگاری‌شده `.svpn`:**
+  - **تاریخچه مصرف حجم ویندوز** ([`usage_history.rs`](windows-app-tauri/src-tauri/src/usage_history.rs)، [`UsageScreen.tsx`](windows-app-tauri/src/screens/UsageScreen.tsx)) با نمودار ۱۴روزه و جمع امروز/۷روز/۳۰روز/کل.
+  - **تولید آفلاین QR کد SVG** ([`qrCode.ts`](windows-app-tauri/src/utils/qrCode.ts)، [`QrModal.tsx`](windows-app-tauri/src/components/QrModal.tsx) با `<dialog>` بومی) و اسکن محلی تصویر QR (`BarcodeDetector`).
+  - **Quick Settings Tile اندروید** ([`SecureVpnTileService.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/vpn/SecureVpnTileService.kt)) برای قطع و وصل تک‌ضربه‌ای از نوار اعلان.
+  - **پشتیبان‌گیری رمزنگاری‌شده مشترک `.svpn` (`svpn-v1`)** با رمزنگاری `AES-256-GCM` + `PBKDF2-HMAC-SHA256` (۶۰۰٬۰۰۰ تکرار) کاملاً سازگار بین ویندوز ([`svpnBackup.ts`](windows-app-tauri/src/utils/svpnBackup.ts)) و اندروید ([`SvpnBackupCodec.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/data/SvpnBackupCodec.kt)).
+- **فاز ۶ — دوزبانه کامل انگلیسی / فارسی + RTL:**
+  - ویندوز: [`LanguageContext.tsx`](windows-app-tauri/src/context/LanguageContext.tsx) + [`translations.ts`](windows-app-tauri/src/i18n/translations.ts) با تغییر آنی `dir="rtl"` و استایل‌های RTL.
+  - اندروید: [`AppStrings.kt`](scratch/SecureVPN-Android-source/app/src/main/java/com/vpnapp/ui/i18n/AppStrings.kt) (`ProvideAppLanguage` + `LocalLayoutDirection.Rtl`) و فایل‌های منابع `values/strings.xml` + `values-fa/strings.xml`.
+- **تست‌ها و انتشارها:**
+  - **Windows `v2.0.56`:** `tsc --noEmit` PASS، `npm run test:workflows` PASS (فازهای ۱ تا ۶)، `cargo test --lib` **51 passed, 0 failed** (شامل تست زنده `sing-box.exe check` و `xray.exe run -test`)؛ کامیت `cb4b1fe`، تگ `v2.0.56`، [ریلیز v2.0.56](https://github.com/morezaGeek/SecureVPN/releases/tag/v2.0.56)، `SecureVPN-v2.0.56-Setup.exe` (`49,566,305` بایت، SHA-256: `7a97afeb8faf1f4bf30a59e9b028c4c3b7548f9e724bf984adc8374543135a8a`).
+  - **Android `1.1.25` (`versionCode 30`) — GitHub:** `:app:testDebugUnitTest`، `:app:testReleaseUnitTest` (شامل `Phase1ParserAndConfigTest`، `SvpnBackupCodecTest` و `XrayConfigGeneratorTest`)، `:app:lintVitalRelease`، `apksigner verify` و ممیزی 16KB (`all_64bit_load_and_relro_aligned_16kb: true`) پاس شدند؛ کامیت `81f5f56`، تگ `v1.1.25`، [ریلیز v1.1.25](https://github.com/morezaGeek/SecureVPN-Android/releases/tag/v1.1.25):
+    - `SecureVPN-1.1.25-arm64-v8a.apk` (`43,491,801` بایت، SHA-256: `d708a0341bee7e5f1eeb23b4ffa1f640df705651ed42529c60ede41b6216295f`)
+    - `SecureVPN-1.1.25-armeabi-v7a.apk` (`44,624,717` بایت، SHA-256: `c28b4afa13365efd0c37bf87e0d73be0b36ed17a5e40043fce0538c9cccc88af`)
+    - `SecureVPN-1.1.25-x86.apk` (`47,722,405` بایت، SHA-256: `c21248129d1f0c874e04808732722c9d1ccd395275e62cd76784cf9f0dc0a5cf`)
+    - `SecureVPN-1.1.25-x86_64.apk` (`46,434,281` بایت، SHA-256: `f3c6d77024fc361e39d393c0907e582553cfd08fd39e7b918d95be18cfdb5e2c`)
+    - `SHA256SUMS.txt` (SHA-256: `0dc5d715c1c7ff2c41540d62c3be58120891adea0d592e1758e5d459aeeea820`)
 
 ## Windows v2.0.55 — قفل‌کردن انتخابگر VPN/Proxy هنگام اتصال و ایمن‌سازی Disconnect، 2026-12-25
 - **قفل کامل تغییر حالت VPN / System Proxy در زمان اتصال ([`ConnectionModeSwitcher.tsx`](windows-app-tauri/src/components/ConnectionModeSwitcher.tsx)، [`VpnContext.tsx`](windows-app-tauri/src/context/VpnContext.tsx)، [`theme.css`](windows-app-tauri/src/styles/theme.css)):**

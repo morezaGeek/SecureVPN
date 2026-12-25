@@ -494,6 +494,16 @@ pub async fn build_xray_config(
                 ss.remove("finalmask");
                 let sockopt = ss.entry("sockopt").or_insert_with(|| json!({}));
                 sockopt["dialerProxy"] = json!("chain-entry");
+                // Also route XHTTP split downloadSettings through chain-entry when present
+                if let Some(dl_settings) = ss
+                    .get_mut("xhttpSettings")
+                    .and_then(|x| x.get_mut("extra"))
+                    .and_then(|e| e.get_mut("downloadSettings"))
+                    .and_then(Value::as_object_mut)
+                {
+                    let dl_sockopt = dl_settings.entry("sockopt").or_insert_with(|| json!({}));
+                    dl_sockopt["dialerProxy"] = json!("chain-entry");
+                }
             }
             outbounds.push(outbound);
             outbounds.push(chain_outbound);

@@ -792,6 +792,8 @@ export function VpnProvider({ children }: VpnProviderProps) {
 
     const disconnect = useCallback(async () => {
         connectFlowIdRef.current++
+        pendingRouting.current = null
+        applyingRouting.current = null
         const wasWaitingForGroup = pendingGroupFlowRef.current
         pendingGroupFlowRef.current = false
         setIsFetchingOpenConnectGroups(false)
@@ -816,20 +818,8 @@ export function VpnProvider({ children }: VpnProviderProps) {
             if (window.electronAPI) {
                 await window.electronAPI.disconnect()
             } else {
-                await new Promise(resolve => setTimeout(resolve, 500))
+                await new Promise(resolve => setTimeout(resolve, 250))
             }
-
-            setConnectionState('disconnected')
-            setStats({
-                uploadSpeed: 0,
-                downloadSpeed: 0,
-                totalUploaded: 0,
-                totalDownloaded: 0,
-                connectedTime: 0,
-                privateIp: '',
-                publicIp: '',
-                mtu: 1400
-            })
 
             if (currentProfile) {
                 addLog({
@@ -841,8 +831,20 @@ export function VpnProvider({ children }: VpnProviderProps) {
             }
         } catch (error) {
             console.error('Disconnect error:', error)
+        } finally {
+            setConnectionState('disconnected')
+            setStats({
+                uploadSpeed: 0,
+                downloadSpeed: 0,
+                totalUploaded: 0,
+                totalDownloaded: 0,
+                connectedTime: 0,
+                privateIp: '',
+                publicIp: '',
+                mtu: 1400
+            })
         }
-    }, [currentProfile])
+    }, [currentProfile, addLog])
 
     const updateSettings = useCallback(async (newSettings: Partial<AppSettings>): Promise<boolean> => {
         const previous = settingsRef.current
@@ -866,6 +868,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
         const apply = (async () => {
             let succeeded = true
             while (pendingRouting.current) {
+                const applyFlowId = connectFlowIdRef.current
                 const snapshot = pendingRouting.current
                 pendingRouting.current = null
                 const active = currentProfileRef.current
@@ -932,6 +935,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                         message: 'Applying updated bypass rules...'
                     })
                     const result = await window.electronAPI!.connect(enriched)
+                    if (connectFlowIdRef.current !== applyFlowId) break
                     if (!result.success) throw new Error(result.error || 'Could not apply routing settings')
                     addLog({
                         profileId: profile.id,
@@ -940,6 +944,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                         message: 'Bypass settings applied to active connection'
                     })
                 } catch (error) {
+                    if (connectFlowIdRef.current !== applyFlowId) break
                     succeeded = false
                     pendingRouting.current = null
                     addLog({ profileId: profile.id, profileName: profile.name, level: 'error', message: `Settings saved; reconnect to apply them: ${String(error)}` })
@@ -948,7 +953,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
             return succeeded
         })()
         applyingRouting.current = apply
-        try { return await apply } finally { applyingRouting.current = null }
+        try { return await apply } finally { if (applyingRouting.current === apply) applyingRouting.current = null }
     }, [addLog])
 
     connectRef.current = connect

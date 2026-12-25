@@ -44,6 +44,8 @@ pub fn run() {
         kill_switch: Mutex::new(None),
         ikev2_active: Arc::new(AtomicBool::new(false)),
         lan_fw_active: Arc::new(AtomicBool::new(false)),
+        openconnect_active: Arc::new(AtomicBool::new(false)),
+        openconnect_server_ip: Arc::new(std::sync::Mutex::new(None)),
         is_running: Arc::new(AtomicBool::new(false)),
         session: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         original_ip: Arc::new(Mutex::new(None)),

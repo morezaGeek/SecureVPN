@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Window};
 use tokio::sync::Mutex;
 
 use crate::ipv6::{prefer_ipv6, Ipv6Block};
-use crate::openconnect::{spawn_openconnect, cleanup_openconnect_routes, resolve_host_to_ip, fetch_openconnect_groups};
+use crate::openconnect::{spawn_openconnect, cleanup_openconnect_routes, fetch_openconnect_groups};
 use crate::singbox::{build_singbox_batch_test_config, build_singbox_config_with_rules, resolve_hostname_to_ip, run_tcp_ping, spawn_singbox};
 use crate::state::{VpnLog, VpnState, VpnStats};
 use crate::xray::{ActiveEngine, build_xray_batch_test_config, build_xray_config, detect_core_version, extra_download_host, resolve_engine, spawn_xray};
@@ -21,9 +21,24 @@ pub struct AppState {
     pub(crate) kill_switch: Mutex<Option<crate::kill_switch::WfpKillSwitch>>,
     pub ikev2_active: Arc<AtomicBool>,
     pub lan_fw_active: Arc<AtomicBool>,
+    pub openconnect_active: Arc<AtomicBool>,
+    pub openconnect_server_ip: Arc<std::sync::Mutex<Option<String>>>,
     pub is_running: Arc<AtomicBool>,
     pub session: Arc<AtomicU64>,
     pub original_ip: Arc<Mutex<Option<String>>>,
+}
+
+fn taskkill_pids_sync(pids: &[u32]) {
+    let valid: Vec<u32> = pids.iter().copied().filter(|&p| p > 0).collect();
+    if valid.is_empty() {
+        return;
+    }
+    let mut cmd = hidden_command("taskkill");
+    cmd.args(["/F", "/T"]);
+    for pid in valid {
+        cmd.arg("/PID").arg(pid.to_string());
+    }
+    let _ = cmd.output();
 }
 
 const LAN_FIREWALL_RULE_NAME: &str = "SecureVPN Allow LAN Proxy";
@@ -69,24 +84,37 @@ fn add_lan_firewall_rule_sync(port: u16) -> Result<(), String> {
 }
 
 pub async fn kill_active_pids(state: &AppState) {
-    let mut pids = state.active_pids.lock().await;
-    for pid in pids.drain(..) {
-        let _ = hidden_command("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .output();
+    let mut all: Vec<u32> = Vec::new();
+    {
+        let mut pids = state.active_pids.lock().await;
+        all.extend(pids.drain(..));
     }
-    let mut primary = state.active_pid.lock().await;
-    if let Some(pid) = primary.take() {
-        let _ = hidden_command("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .output();
+    {
+        let mut primary = state.active_pid.lock().await;
+        if let Some(pid) = primary.take() {
+            if !all.contains(&pid) {
+                all.push(pid);
+            }
+        }
     }
     if let Ok(mut tracked) = state.tracked_pids.lock() {
         for pid in tracked.drain(..) {
-            let _ = hidden_command("taskkill")
-                .args(["/F", "/T", "/PID", &pid.to_string()])
-                .output();
+            if !all.contains(&pid) {
+                all.push(pid);
+            }
         }
+    }
+    if !all.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || taskkill_pids_sync(&all)).await;
+    }
+}
+
+/// Immediately kills any PIDs currently registered in `tracked_pids` without waiting on async locks.
+fn kill_tracked_pids_now(state: &AppState) -> Vec<u32> {
+    if let Ok(mut tracked) = state.tracked_pids.lock() {
+        tracked.drain(..).collect()
+    } else {
+        Vec::new()
     }
 }
 
@@ -97,13 +125,8 @@ pub fn shutdown_cleanup_sync(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         state.session.fetch_add(1, Ordering::SeqCst);
         state.is_running.store(false, Ordering::SeqCst);
-        if let Ok(mut tracked) = state.tracked_pids.lock() {
-            for pid in tracked.drain(..) {
-                let _ = hidden_command("taskkill")
-                    .args(["/F", "/T", "/PID", &pid.to_string()])
-                    .output();
-            }
-        }
+        let tracked = kill_tracked_pids_now(&state);
+        taskkill_pids_sync(&tracked);
         if let Ok(mut block) = state.ipv6_block.try_lock() {
             block.take();
         }
@@ -115,6 +138,11 @@ pub fn shutdown_cleanup_sync(app: &AppHandle) {
         }
         if state.ikev2_active.swap(false, Ordering::SeqCst) {
             crate::ikev2::disconnect_ikev2_sync();
+        }
+        if state.openconnect_active.swap(false, Ordering::SeqCst) {
+            let cached_ip = state.openconnect_server_ip.lock().ok().and_then(|mut g| g.take());
+            cleanup_openconnect_routes(cached_ip.as_deref(), Some("SecureVPN"));
+            let _ = hidden_command("taskkill").args(["/F", "/IM", "openconnect.exe"]).output();
         }
     }
 }
@@ -268,27 +296,41 @@ pub async fn vpn_connect(
     state: State<'_, AppState>,
     profile: Value,
 ) -> Result<Value, String> {
-    let mut s = state.vpn_state.lock().await;
     if app.state::<crate::updater::UpdateState>().installing.load(Ordering::SeqCst) {
         return Ok(json!({ "success": false, "error": "Update installation is starting" }));
     }
-    // Disconnect if already connected
+
+    // Advance session ID FIRST so any in-flight connect or process monitor aborts immediately.
+    let session = state.session.fetch_add(1, Ordering::SeqCst) + 1;
+
+    // Update UI state briefly without holding vpn_state.lock() across any I/O or subprocesses!
+    {
+        let mut s = state.vpn_state.lock().await;
+        s.stats = VpnStats::default();
+        s.status = "connecting".into();
+        s.profile = Some(profile.clone());
+    }
+
+    // Teardown any existing connection cleanly before starting the new one.
     kill_active_pids(&state).await;
     state.kill_switch.lock().await.take();
     if state.lan_fw_active.swap(false, Ordering::SeqCst) {
-        remove_lan_firewall_rule_sync();
+        let _ = tokio::task::spawn_blocking(remove_lan_firewall_rule_sync).await;
     }
     if state.ikev2_active.swap(false, Ordering::SeqCst) {
-        crate::ikev2::disconnect_ikev2_sync();
+        let _ = tokio::task::spawn_blocking(crate::ikev2::disconnect_ikev2_sync).await;
+    }
+    if state.openconnect_active.swap(false, Ordering::SeqCst) {
+        let cached_ip = state.openconnect_server_ip.lock().ok().and_then(|mut g| g.take());
+        let _ = tokio::task::spawn_blocking(move || {
+            cleanup_openconnect_routes(cached_ip.as_deref(), Some("SecureVPN"));
+            let _ = hidden_command("taskkill").args(["/F", "/IM", "openconnect.exe"]).output();
+        }).await;
     }
 
-    let mut pid_lock = state.active_pid.lock().await;
-    let mut pids_lock = state.active_pids.lock().await;
-
-    let session = state.session.fetch_add(1, Ordering::SeqCst) + 1;
-    s.stats = VpnStats::default();
-    s.status = "connecting".into();
-    s.profile = Some(profile.clone());
+    if state.session.load(Ordering::SeqCst) != session {
+        return Ok(json!({ "success": false, "error": "Connection cancelled" }));
+    }
 
     let protocol = profile.get("protocol").and_then(|v| v.as_str()).unwrap_or("vless");
     let is_ikev2 = protocol == "ikev2";
@@ -424,7 +466,9 @@ pub async fn vpn_connect(
                     let xray_config_path = std::env::temp_dir().join("secure-vpn-xray.json");
 
                     let (raw_addr, server_ip) = build_xray_config(&profile, &xray_config_path, xray_port).await?;
-                    let extra_dl = if let Some(dl_host) = extra_download_host(&profile) {
+                    // When chaining, the outer entry hop is what actually connects over the local interface.
+                    let outer_hop = profile.get("chainEntryProfile").filter(|v| v.is_object()).unwrap_or(&profile);
+                    let extra_dl = if let Some(dl_host) = extra_download_host(outer_hop) {
                         let dl_ip = resolve_hostname_to_ip(&dl_host).await;
                         Some((dl_host, dl_ip))
                     } else {
@@ -614,33 +658,56 @@ pub async fn vpn_connect(
                 Ok((started.0, started.1, started.2, None))
         } else {
             let bin_path = resolve_binary(&app, "openconnect/openconnect.exe")?;
+            let addr_str = profile.get("serverAddress").and_then(Value::as_str).unwrap_or("").to_string();
+            let resolved_oc_ip = resolve_hostname_to_ip(&addr_str).await;
+            if let Ok(mut cached) = state.openconnect_server_ip.lock() {
+                *cached = if resolved_oc_ip.parse::<std::net::IpAddr>().is_ok() { Some(resolved_oc_ip) } else { None };
+            }
             let oc_pid = spawn_openconnect(
                 app.clone(), bin_path, profile.clone(), None, state.is_running.clone(),
                 state.vpn_state.clone(), state.session.clone(), session,
             ).await?;
+            state.openconnect_active.store(true, Ordering::SeqCst);
             Ok((oc_pid, vec![oc_pid], "OpenConnect".into(), None))
         }
     }.await;
 
+    // If user clicked Disconnect (or started a newer connection) while we were spawning, tear down what we just started!
+    if state.session.load(Ordering::SeqCst) != session {
+        if let Ok((_, all_pids, _, _)) = spawn_res {
+            let _ = tokio::task::spawn_blocking(move || taskkill_pids_sync(&all_pids)).await;
+        }
+        return Ok(json!({ "success": false, "error": "Connection cancelled" }));
+    }
+
     match spawn_res {
         Ok((pid, all_pids, core_label, custom_private_ip)) => {
-            *pid_lock = Some(pid);
-            *pids_lock = all_pids.clone();
+            *state.active_pid.lock().await = Some(pid);
+            *state.active_pids.lock().await = all_pids.clone();
             if let Ok(mut tracked) = state.tracked_pids.lock() {
                 *tracked = all_pids;
             }
-            s.status = "connected".into();
-            s.stats.private_ip = if is_proxy_mode {
-                crate::system_proxy::APP_PROXY_ADDR.into()
-            } else if let Some(ip) = custom_private_ip {
-                ip
-            } else {
-                "172.19.0.1".into()
+            let state_snapshot = {
+                let mut s = state.vpn_state.lock().await;
+                if state.session.load(Ordering::SeqCst) != session {
+                    drop(s);
+                    kill_active_pids(&state).await;
+                    return Ok(json!({ "success": false, "error": "Connection cancelled" }));
+                }
+                s.status = "connected".into();
+                s.stats.private_ip = if is_proxy_mode {
+                    crate::system_proxy::APP_PROXY_ADDR.into()
+                } else if let Some(ip) = custom_private_ip {
+                    ip
+                } else {
+                    "172.19.0.1".into()
+                };
+                s.stats.connected_time = 0;
+                s.stats.active_core = Some(core_label);
+                s.stats.connection_mode = Some(if is_proxy_mode { "proxy".into() } else { "vpn".into() });
+                s.clone()
             };
-            s.stats.connected_time = 0;
-            s.stats.active_core = Some(core_label);
-            s.stats.connection_mode = Some(if is_proxy_mode { "proxy".into() } else { "vpn".into() });
-            let _ = app.emit("vpn:stateChanged", s.clone());
+            let _ = app.emit("vpn:stateChanged", state_snapshot);
             tokio::task::spawn_blocking(crate::usage_history::record_session_start);
 
             if uses_singbox && !is_proxy_mode {
@@ -901,14 +968,20 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
             state.ipv6_block.lock().await.take();
             state.kill_switch.lock().await.take();
             if state.lan_fw_active.swap(false, Ordering::SeqCst) {
-                remove_lan_firewall_rule_sync();
+                let _ = tokio::task::spawn_blocking(remove_lan_firewall_rule_sync).await;
             }
             if state.ikev2_active.swap(false, Ordering::SeqCst) {
-                crate::ikev2::disconnect_ikev2_sync();
+                let _ = tokio::task::spawn_blocking(crate::ikev2::disconnect_ikev2_sync).await;
             }
-            s.status = "error".into();
-            state.is_running.store(false, Ordering::SeqCst);
-            let _ = app.emit("vpn:stateChanged", s.clone());
+            if state.session.load(Ordering::SeqCst) == session {
+                let snap = {
+                    let mut s = state.vpn_state.lock().await;
+                    s.status = "error".into();
+                    s.clone()
+                };
+                state.is_running.store(false, Ordering::SeqCst);
+                let _ = app.emit("vpn:stateChanged", snap);
+            }
             Ok(json!({ "success": false, "error": e }))
         }
     }
@@ -916,45 +989,57 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
 
 #[tauri::command]
 pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
-    // Advance session ID first so process-exit monitors never race with intentional teardown.
+    // 1. Advance session ID & stop flag FIRST so in-flight connect & exit monitors abort immediately.
     state.session.fetch_add(1, Ordering::SeqCst);
+    state.is_running.store(false, Ordering::SeqCst);
     clear_app_system_proxy();
 
-    let mut s = state.vpn_state.lock().await;
-
-    let server_ip = s.profile.as_ref().and_then(|p| {
-        let addr = p.get("serverAddress").and_then(|v| v.as_str()).unwrap_or("");
-        resolve_host_to_ip(addr)
-    });
-
-    cleanup_openconnect_routes(server_ip.as_deref(), Some("SecureVPN"));
-
+    // 2. Kill running core processes IMMEDIATELY (off the async executor, without waiting on DNS/routes!).
+    let immediate_tracked = kill_tracked_pids_now(&state);
+    if !immediate_tracked.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || taskkill_pids_sync(&immediate_tracked)).await;
+    }
     kill_active_pids(&state).await;
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = hidden_command("taskkill")
-            .args(["/F", "/IM", "openconnect.exe"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-    }
-
-    state.is_running.store(false, Ordering::SeqCst);
+    // 3. Release kernel WFP blocks immediately so internet connectivity resumes without delay.
     state.ipv6_block.lock().await.take();
     state.kill_switch.lock().await.take();
-    if state.lan_fw_active.swap(false, Ordering::SeqCst) {
-        remove_lan_firewall_rule_sync();
+
+    // 4. Clean up optional platform subsystems ONLY if they were actually active (never block sing-box disconnects!).
+    let need_lan_fw = state.lan_fw_active.swap(false, Ordering::SeqCst);
+    let need_ikev2 = state.ikev2_active.swap(false, Ordering::SeqCst);
+    let need_openconnect = state.openconnect_active.swap(false, Ordering::SeqCst);
+    let cached_oc_ip = if need_openconnect {
+        state.openconnect_server_ip.lock().ok().and_then(|mut g| g.take())
+    } else {
+        None
+    };
+
+    if need_lan_fw || need_ikev2 || need_openconnect {
+        let _ = tokio::task::spawn_blocking(move || {
+            if need_lan_fw {
+                remove_lan_firewall_rule_sync();
+            }
+            if need_ikev2 {
+                crate::ikev2::disconnect_ikev2_sync();
+            }
+            if need_openconnect {
+                cleanup_openconnect_routes(cached_oc_ip.as_deref(), Some("SecureVPN"));
+                let _ = hidden_command("taskkill").args(["/F", "/IM", "openconnect.exe"]).output();
+            }
+        })
+        .await;
     }
-    if state.ikev2_active.swap(false, Ordering::SeqCst) {
-        crate::ikev2::disconnect_ikev2_sync();
-    }
-    s.status = "disconnected".into();
-    s.profile = None;
-    s.stats = VpnStats::default();
-    let _ = app.emit("vpn:stateChanged", s.clone());
+
+    // 5. Reset state briefly and broadcast disconnected immediately.
+    let snap = {
+        let mut s = state.vpn_state.lock().await;
+        s.status = "disconnected".into();
+        s.profile = None;
+        s.stats = VpnStats::default();
+        s.clone()
+    };
+    let _ = app.emit("vpn:stateChanged", snap);
 
     Ok(json!({ "success": true }))
 }

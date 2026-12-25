@@ -488,6 +488,20 @@ proxy-groups:
  const chainSelect = app.root.findByProps({ id: 'chain-proxy-select' });
  await flush(() => chainSelect.props.onChange({ target: { value: 'sale-1' } }));
  assert.equal(adBlockPayloads.at(-1).chainEntryProfile?.id, 'sale-1', 'Selecting a chain relay attaches chainEntryProfile');
+ // Regression: clicking Disconnect while a live Relay reconnect is in-flight must NEVER hang on Disconnecting.
+ let stuckConnectResolve: ((v: any) => void) | null = null;
+ (api as any).connect = () => new Promise(resolve => { stuckConnectResolve = resolve; });
+ (api as any).disconnect = async () => ({ success: true });
+ await act(async () => { chainSelect.props.onChange({ target: { value: '' } }); await Promise.resolve(); });
+ const sidebarDisconnectBtn = app.root.findAllByType('button').find((b: any) => b.props.className?.includes('sidebar-connect-card'));
+ assert.ok(sidebarDisconnectBtn, 'Sidebar disconnect button is available while Relay reconnect runs');
+ await flush(() => sidebarDisconnectBtn!.props.onClick());
+ assert.ok(!text(app.toJSON()).includes('Disconnecting'), 'Disconnect must resolve immediately and never stay stuck on Disconnecting');
+ stuckConnectResolve?.({ success: false, error: 'Connection cancelled' });
+ await flush();
+ assert.ok(!text(app.toJSON()).includes('Disconnecting'), 'Late cancelled connect must not revert UI back to connected/disconnecting');
+ (api as any).connect = async (p: any) => { adBlockPayloads.push(p); return { success: true }; };
+ await flush(() => vpnListener({ status: 'connected', profile: fixtures[0] }));
  // Phase 4: Dynamic Kill Switch, Allow LAN, Per-App Split Tunneling, and ikev2:// URI parsing.
  const parsedIkev2 = parseShareLink('ikev2://alice:s3cr3t@vpn.example.com:500?auth=eap&remoteId=gw.example.com#Corp%20IKEv2');
  assert.equal(parsedIkev2?.protocol, 'ikev2');

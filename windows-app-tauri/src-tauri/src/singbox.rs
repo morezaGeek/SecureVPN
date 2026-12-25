@@ -56,7 +56,7 @@ pub async fn resolve_hostname_to_ip(host: &str) -> String {
     }
 
     let addr_str = format!("{}:443", host);
-    if let Ok(Ok(addrs)) = tokio::time::timeout(Duration::from_secs(4), tokio::net::lookup_host(&addr_str)).await {
+    if let Ok(Ok(addrs)) = tokio::time::timeout(Duration::from_millis(2500), tokio::net::lookup_host(&addr_str)).await {
         for addr in addrs {
             if addr.is_ipv4() {
                 return addr.ip().to_string();

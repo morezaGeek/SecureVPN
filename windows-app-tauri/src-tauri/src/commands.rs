@@ -23,6 +23,8 @@ pub struct AppState {
     pub lan_fw_active: Arc<AtomicBool>,
     pub openconnect_active: Arc<AtomicBool>,
     pub openconnect_server_ip: Arc<std::sync::Mutex<Option<String>>>,
+    pub smart_failover_enabled: Arc<AtomicBool>,
+    pub failover_probing: Arc<AtomicBool>,
     pub is_running: Arc<AtomicBool>,
     pub session: Arc<AtomicU64>,
     pub original_ip: Arc<Mutex<Option<String>>>,
@@ -302,6 +304,9 @@ pub async fn vpn_connect(
 
     // Advance session ID FIRST so any in-flight connect or process monitor aborts immediately.
     let session = state.session.fetch_add(1, Ordering::SeqCst) + 1;
+    state.failover_probing.store(false, Ordering::SeqCst);
+    let smart_failover_requested = profile.get("smartFailover").and_then(Value::as_bool).unwrap_or(false);
+    state.smart_failover_enabled.store(smart_failover_requested, Ordering::SeqCst);
 
     // Update UI state briefly without holding vpn_state.lock() across any I/O or subprocesses!
     {
@@ -434,6 +439,13 @@ pub async fn vpn_connect(
             } else {
                 resolve_engine(&profile)
             };
+            if smart_failover_requested {
+                let _ = app.emit("vpn:log", VpnLog {
+                    level: "info".into(),
+                    message: "Smart Auto-Failover armed: staying on selected server unless it times out (~10s)".into(),
+                    timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                });
+            }
             if failover_requested {
                 let count = profile.get("failoverProfiles").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
                 let _ = app.emit("vpn:log", VpnLog {
@@ -985,6 +997,80 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                 }
             });
 
+            // Spawn Smart Auto-Failover health watchdog (runs in native Rust so tray-minimized
+            // windows never throttle it; stays sticky on the selected server while healthy and
+            // triggers failover ONLY after 3 consecutive end-to-end timeouts spanning ~10s).
+            if uses_singbox {
+                let app_wd = app.clone();
+                let is_running_wd = state.is_running.clone();
+                let session_wd = state.session.clone();
+                let sf_enabled = state.smart_failover_enabled.clone();
+                let sf_probing = state.failover_probing.clone();
+                let active_id = profile.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let active_name = profile.get("name").and_then(Value::as_str).unwrap_or("Active Server").to_string();
+                tokio::spawn(async move {
+                    // Initial settle grace period after connecting
+                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                    let Ok(health_client) = crate::latency::health_client(crate::system_proxy::APP_PROXY_PORT) else {
+                        return;
+                    };
+                    let mut consecutive_failures: u32 = 0;
+                    while is_running_wd.load(Ordering::SeqCst) && session_wd.load(Ordering::SeqCst) == session {
+                        if !sf_enabled.load(Ordering::SeqCst) || sf_probing.load(Ordering::SeqCst) {
+                            consecutive_failures = 0;
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            continue;
+                        }
+                        let started = std::time::Instant::now();
+                        let res = crate::latency::health_probe(&health_client).await;
+                        if !is_running_wd.load(Ordering::SeqCst) || session_wd.load(Ordering::SeqCst) != session {
+                            break;
+                        }
+                        if !sf_enabled.load(Ordering::SeqCst) || sf_probing.load(Ordering::SeqCst) {
+                            consecutive_failures = 0;
+                            continue;
+                        }
+                        match res {
+                            Ok(_) => {
+                                consecutive_failures = 0;
+                                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                            }
+                            Err(err) => {
+                                consecutive_failures += 1;
+                                if consecutive_failures == 2 {
+                                    let _ = app_wd.emit("vpn:log", VpnLog {
+                                        level: "warning".into(),
+                                        message: format!("Smart Failover: \"{active_name}\" not responding (2/3 checks)..."),
+                                        timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                                    });
+                                }
+                                if consecutive_failures >= 3 {
+                                    consecutive_failures = 0;
+                                    let _ = app_wd.emit(
+                                        "vpn:failoverTriggered",
+                                        json!({
+                                            "session": session,
+                                            "profileId": active_id,
+                                            "profileName": active_name,
+                                            "reason": "Timed out (~10s)",
+                                            "detail": err
+                                        }),
+                                    );
+                                    // Cooldown before checking again if local internet is down and UI keeps this session
+                                    tokio::time::sleep(std::time::Duration::from_secs(25)).await;
+                                } else {
+                                    let elapsed = started.elapsed();
+                                    let wait = std::time::Duration::from_millis(3500)
+                                        .saturating_sub(elapsed)
+                                        .max(std::time::Duration::from_millis(1500));
+                                    tokio::time::sleep(wait).await;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
             Ok(json!({ "success": true }))
         }
         Err(e) => {
@@ -1016,6 +1102,7 @@ pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Resul
     // 1. Advance session ID & stop flag FIRST so in-flight connect & exit monitors abort immediately.
     state.session.fetch_add(1, Ordering::SeqCst);
     state.is_running.store(false, Ordering::SeqCst);
+    state.failover_probing.store(false, Ordering::SeqCst);
     clear_app_system_proxy();
 
     // 2. Kill running core processes IMMEDIATELY (off the async executor, without waiting on DNS/routes!).
@@ -1066,6 +1153,257 @@ pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Resul
     let _ = app.emit("vpn:stateChanged", snap);
 
     Ok(json!({ "success": true }))
+}
+
+#[tauri::command]
+pub async fn vpn_set_smart_failover(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let prev = state.smart_failover_enabled.swap(enabled, Ordering::SeqCst);
+    if prev != enabled && state.is_running.load(Ordering::SeqCst) {
+        let _ = app.emit("vpn:log", VpnLog {
+            level: "info".into(),
+            message: if enabled {
+                "Smart Auto-Failover enabled: monitoring active server for timeouts (~10s)".into()
+            } else {
+                "Smart Auto-Failover disabled".into()
+            },
+            timestamp: chrono::Utc::now().timestamp_millis() as u64,
+        });
+    }
+    Ok(())
+}
+
+struct FailoverProbingGuard(Arc<AtomicBool>);
+impl Drop for FailoverProbingGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Probes candidate backup profiles to find the fastest genuinely reachable backup server
+/// after the active server has timed out. In TUN mode, pauses only the dead core processes
+/// (keeping any active WFP Kill Switch & IPv6 block intact so non-VPN apps cannot leak) so
+/// temporary probe cores dial over the physical interface instead of the dead WinTun route.
+#[tauri::command]
+pub async fn vpn_probe_failover_candidates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pings: State<'_, PingTestState>,
+    candidates: Vec<Value>,
+) -> Result<Value, String> {
+    let start_session = state.session.load(Ordering::SeqCst);
+    if !state.is_running.load(Ordering::SeqCst) {
+        return Ok(json!({ "cancelled": true, "pausedTun": false, "bestProfileId": Value::Null, "latency": -1 }));
+    }
+    let is_proxy_mode = {
+        let s = state.vpn_state.lock().await;
+        s.stats.connection_mode.as_deref() == Some("proxy")
+    };
+    let v2_candidates: Vec<Value> = candidates
+        .into_iter()
+        .filter(|p| crate::singbox::is_singbox_protocol(p["protocol"].as_str().unwrap_or("")))
+        .take(12)
+        .collect();
+    if v2_candidates.is_empty() {
+        return Ok(json!({ "cancelled": false, "pausedTun": false, "bestProfileId": Value::Null, "latency": -1, "tested": 0 }));
+    }
+
+    state.failover_probing.store(true, Ordering::SeqCst);
+    let _probing_guard = FailoverProbingGuard(state.failover_probing.clone());
+
+    let mut paused_tun = false;
+    if !is_proxy_mode {
+        // Pause dead sing-box/xray so WinTun's 0.0.0.0/0 route disappears while WFP Kill Switch
+        // (which permits sing-box.exe & xray.exe) keeps all other apps protected.
+        kill_active_pids(&state).await;
+        paused_tun = true;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+
+    if !state.is_running.load(Ordering::SeqCst) || state.session.load(Ordering::SeqCst) != start_session {
+        return Ok(json!({ "cancelled": true, "pausedTun": paused_tun, "bestProfileId": Value::Null, "latency": -1 }));
+    }
+
+    // Cancel any background manual ping batch so we have exclusive runner slots cleanly
+    stop_ping_tests(&pings).await;
+    let _gate = pings.gate.lock().await;
+
+    let mut sb_profiles = Vec::new();
+    let mut xray_profiles = Vec::new();
+    for p in &v2_candidates {
+        match resolve_engine(p) {
+            ActiveEngine::Xray => xray_profiles.push(p.clone()),
+            ActiveEngine::Singbox => sb_profiles.push(p.clone()),
+        }
+    }
+
+    let mut sb_child = None;
+    let mut sb_config = None;
+    let mut _sb_pid_guard = None;
+    let mut xray_child = None;
+    let mut xray_config = None;
+    let mut _xray_pid_guard = None;
+    let mut port_map: Vec<(String, u16)> = Vec::new();
+    let mut next_port_hint: u16 = 12200;
+
+    if !sb_profiles.is_empty() {
+        if let Ok(bin_path) = resolve_binary(&app, "singbox/sing-box.exe") {
+            let config = TestConfig(std::env::temp_dir().join(format!(
+                "sb-failover-{}.json",
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+            )));
+            if let Ok(base) = find_available_port_range(next_port_hint, sb_profiles.len() as u16) {
+                next_port_hint = base.saturating_add(sb_profiles.len() as u16 + 10);
+                if let Ok(sb_ports) = build_singbox_batch_test_config(&sb_profiles, &config.0, base).await {
+                    if let Some(&(_, first_port)) = sb_ports.first() {
+                        let mut cmd = tokio::process::Command::new(bin_path);
+                        cmd.args(["run", "-c"]).arg(&config.0).kill_on_drop(true)
+                            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                        #[cfg(windows)]
+                        cmd.creation_flags(0x08000000);
+                        if let Ok(mut runner) = cmd.spawn() {
+                            let guard = runner.id().map(crate::core_process::BatchTestPidGuard::register);
+                            let ready = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                                loop {
+                                    if !state.is_running.load(Ordering::SeqCst) || state.session.load(Ordering::SeqCst) != start_session {
+                                        return false;
+                                    }
+                                    if runner.try_wait().ok().flatten().is_some() {
+                                        return false;
+                                    }
+                                    if tokio::net::TcpStream::connect(("127.0.0.1", first_port)).await.is_ok() {
+                                        return true;
+                                    }
+                                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                                }
+                            }).await.unwrap_or(false);
+                            if ready {
+                                port_map.extend(sb_ports);
+                                sb_child = Some(runner);
+                                sb_config = Some(config);
+                                _sb_pid_guard = guard;
+                            } else {
+                                let _ = runner.kill().await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !xray_profiles.is_empty() && state.is_running.load(Ordering::SeqCst) && state.session.load(Ordering::SeqCst) == start_session {
+        if let Ok(bin_path) = resolve_binary(&app, "xray/xray.exe") {
+            let config = TestConfig(std::env::temp_dir().join(format!(
+                "xr-failover-{}.json",
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+            )));
+            if let Ok(base) = find_available_port_range(next_port_hint, xray_profiles.len() as u16) {
+                if let Ok(xr_ports) = build_xray_batch_test_config(&xray_profiles, &config.0, base).await {
+                    if let Some(&(_, first_port)) = xr_ports.first() {
+                        let mut cmd = tokio::process::Command::new(bin_path);
+                        cmd.args(["run", "-c"]).arg(&config.0).kill_on_drop(true)
+                            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                        #[cfg(windows)]
+                        cmd.creation_flags(0x08000000);
+                        if let Ok(mut runner) = cmd.spawn() {
+                            let guard = runner.id().map(crate::core_process::BatchTestPidGuard::register);
+                            let ready = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                                loop {
+                                    if !state.is_running.load(Ordering::SeqCst) || state.session.load(Ordering::SeqCst) != start_session {
+                                        return false;
+                                    }
+                                    if runner.try_wait().ok().flatten().is_some() {
+                                        return false;
+                                    }
+                                    if tokio::net::TcpStream::connect(("127.0.0.1", first_port)).await.is_ok() {
+                                        return true;
+                                    }
+                                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                                }
+                            }).await.unwrap_or(false);
+                            if ready {
+                                port_map.extend(xr_ports);
+                                xray_child = Some(runner);
+                                xray_config = Some(config);
+                                _xray_pid_guard = guard;
+                            } else {
+                                let _ = runner.kill().await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let tested = port_map.len();
+    let sem = Arc::new(tokio::sync::Semaphore::new(6));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (id, port) in port_map {
+        let sem = sem.clone();
+        tasks.spawn(async move {
+            let _permit = sem.acquire_owned().await;
+            let ms = match crate::latency::health_client(port) {
+                Ok(client) => crate::latency::health_probe(&client).await.unwrap_or(-1),
+                Err(_) => -1,
+            };
+            (id, ms)
+        });
+    }
+
+    let mut best: Option<(String, i64)> = None;
+    let is_running_check = state.is_running.clone();
+    let session_check = state.session.clone();
+    loop {
+        tokio::select! {
+            _ = async {
+                while is_running_check.load(Ordering::SeqCst) && session_check.load(Ordering::SeqCst) == start_session {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            } => {
+                tasks.abort_all();
+                break;
+            }
+            res = tasks.join_next() => match res {
+                Some(Ok((id, ms))) => {
+                    if ms > 0 {
+                        if best.as_ref().map(|(_, cur)| ms < *cur).unwrap_or(true) {
+                            best = Some((id, ms));
+                        }
+                    }
+                }
+                Some(Err(_)) => {}
+                None => break,
+            }
+        }
+    }
+    while tasks.join_next().await.is_some() {}
+    if let Some(mut runner) = sb_child { let _ = runner.kill().await; }
+    if let Some(mut runner) = xray_child { let _ = runner.kill().await; }
+    drop(sb_config);
+    drop(xray_config);
+
+    let cancelled = !state.is_running.load(Ordering::SeqCst) || state.session.load(Ordering::SeqCst) != start_session;
+    match best {
+        Some((id, ms)) if !cancelled => Ok(json!({
+            "cancelled": false,
+            "pausedTun": paused_tun,
+            "bestProfileId": id,
+            "latency": ms,
+            "tested": tested
+        })),
+        _ => Ok(json!({
+            "cancelled": cancelled,
+            "pausedTun": paused_tun,
+            "bestProfileId": Value::Null,
+            "latency": -1,
+            "tested": tested
+        })),
+    }
 }
 
 #[tauri::command]

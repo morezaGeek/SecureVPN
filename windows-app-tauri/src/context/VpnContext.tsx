@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react'
-import { VpnProfile, ConnectionState, ConnectionStats, ConnectionLog, AppSettings, createDefaultSettings, VpnSubscription, createDefaultProfile, withEffectiveXhttpMode, OpenConnectAuthGroup, OpenConnectGroupPrompt } from '../types'
+import { VpnProfile, ConnectionState, ConnectionStats, ConnectionLog, AppSettings, createDefaultSettings, VpnSubscription, createDefaultProfile, withEffectiveXhttpMode, OpenConnectAuthGroup, OpenConnectGroupPrompt, FailoverNotice } from '../types'
 
 interface VpnContextType {
     // Connection state
@@ -7,6 +7,10 @@ interface VpnContextType {
     currentProfile: VpnProfile | null
     stats: ConnectionStats
     originalIp: string | null
+    failoverNotice: FailoverNotice | null
+    failoverProbing: boolean
+    switchBackFromFailover: () => Promise<void>
+    dismissFailoverNotice: () => void
 
     // OpenConnect group prompt
     openConnectGroupPrompt: OpenConnectGroupPrompt | null
@@ -68,6 +72,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
     const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected')
     const [currentProfile, setCurrentProfile] = useState<VpnProfile | null>(null)
     const [originalIp, setOriginalIp] = useState<string | null>(null)
+    const [failoverNotice, setFailoverNotice] = useState<FailoverNotice | null>(null)
+    const [failoverProbing, setFailoverProbing] = useState(false)
+    const failoverInProgressRef = useRef(false)
+    const handleFailoverTriggeredRef = useRef<(payload: { session: number; profileId: string; profileName: string; reason: string; detail?: string }) => Promise<void>>(async () => {})
     const [stats, setStats] = useState<ConnectionStats>({
         uploadSpeed: 0,
         downloadSpeed: 0,
@@ -210,18 +218,22 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 }
             })
 
+            const disposeFailover = window.electronAPI.onFailoverTriggered?.((payload) => {
+                void handleFailoverTriggeredRef.current(payload)
+            })
+
             window.electronAPI.onPingResult?.((res) => {
                 if (res.requestId) acceptPing(res.profileId, res.latency, res.mode as any, res.requestId)
             })
             // Recover the service snapshot after WebView throttling, remount or a missed event.
             let disposed = false, busy = false
             const sync = async () => {
-                if (busy || pendingGroupFlowRef.current || !window.electronAPI?.getVpnState) return
+                if (busy || pendingGroupFlowRef.current || failoverInProgressRef.current || !window.electronAPI?.getVpnState) return
                 busy = true
                 const revision = eventRevision
                 try {
                     const state = await window.electronAPI.getVpnState()
-                    if (disposed || pendingGroupFlowRef.current || revision !== eventRevision) return
+                    if (disposed || pendingGroupFlowRef.current || failoverInProgressRef.current || revision !== eventRevision) return
                     setConnectionState(state.status)
                     if (state.profile) setCurrentProfile(state.profile)
                     if (state.stats) setStats({ ...state.stats, mtu: state.stats.mtu || 1400 })
@@ -236,6 +248,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 clearInterval(interval)
                 window.removeEventListener('focus', sync)
                 if (typeof dispose === 'function') dispose()
+                if (typeof disposeFailover === 'function') disposeFailover()
             }
         }
     }, [])
@@ -581,17 +594,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 const blockMalware = activeSettings.blockMalware === true
                 const effective = withEffectiveXhttpMode(target, activeSettings.forceXhttpStreamUp)
                 const singboxProtos = new Set(['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'tuic', 'anytls', 'wireguard'])
-                const failoverEnabled = activeSettings.autoFailover === true && singboxProtos.has(effective.protocol)
-                const failoverProfiles = failoverEnabled
-                    ? [
-                        effective,
-                        ...profilesRef.current
-                            .filter(p => p.id !== effective.id && singboxProtos.has(p.protocol) &&
-                                (effective.subscriptionId ? p.subscriptionId === effective.subscriptionId : true))
-                            .slice(0, 15)
-                            .map(p => withEffectiveXhttpMode(p, activeSettings.forceXhttpStreamUp))
-                    ]
-                    : []
+                const smartFailover = activeSettings.autoFailover === true && singboxProtos.has(effective.protocol)
                 const chainEntryProfile = activeSettings.chainProxyProfileId
                     ? (() => {
                         const found = profilesRef.current.find(p =>
@@ -613,8 +616,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     lanProxyPort: activeSettings.lanProxyPort || 10808,
                     splitTunnelMode: activeSettings.splitTunnelMode || 'off',
                     splitTunnelApps: activeSettings.splitTunnelApps || [],
-                    autoFailover: failoverEnabled && failoverProfiles.length >= 2,
-                    failoverProfiles: failoverProfiles.length >= 2 ? failoverProfiles : undefined,
+                    smartFailover,
                     tlsFragment: activeSettings.tlsFragment === true,
                     tlsFragmentPackets: activeSettings.tlsFragmentPackets || 'tlshello',
                     tlsFragmentLength: activeSettings.tlsFragmentLength || '10-50',
@@ -691,6 +693,9 @@ export function VpnProvider({ children }: VpnProviderProps) {
 
         const flowId = ++connectFlowIdRef.current
         setOpenConnectGroupPrompt(null)
+        setFailoverNotice(null)
+        setFailoverProbing(false)
+        failoverInProgressRef.current = false
 
         if (overrideProfile && overrideProfile.id !== currentProfileRef.current?.id) {
             setCurrentProfile(overrideProfile)
@@ -794,6 +799,9 @@ export function VpnProvider({ children }: VpnProviderProps) {
         connectFlowIdRef.current++
         pendingRouting.current = null
         applyingRouting.current = null
+        failoverInProgressRef.current = false
+        setFailoverProbing(false)
+        setFailoverNotice(null)
         const wasWaitingForGroup = pendingGroupFlowRef.current
         pendingGroupFlowRef.current = false
         setIsFetchingOpenConnectGroups(false)
@@ -861,7 +869,11 @@ export function VpnProvider({ children }: VpnProviderProps) {
         const merged = { ...previous, ...sanitizedSettings }
         settingsRef.current = merged
         setSettings(merged)
-        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'blockAds', 'blockMalware', 'killSwitch', 'allowLan', 'lanProxyPort', 'splitTunnelMode', 'splitTunnelApps', 'autoFailover', 'tlsFragment', 'tlsFragmentPackets', 'tlsFragmentLength', 'tlsFragmentInterval', 'tlsFragmentFallbackDelay', 'tlsRecordFragment', 'chainProxyProfileId', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore']
+        // Toggling Smart Auto-Failover arms/disarms the health watchdog immediately without dropping VPN.
+        if (changed.includes('autoFailover') && window.electronAPI?.setSmartFailover) {
+            void window.electronAPI.setSmartFailover(merged.autoFailover === true)
+        }
+        const routingKeys: (keyof AppSettings)[] = ['bypassIranRoutes', 'bypassPrivateIps', 'blockAds', 'blockMalware', 'killSwitch', 'allowLan', 'lanProxyPort', 'splitTunnelMode', 'splitTunnelApps', 'tlsFragment', 'tlsFragmentPackets', 'tlsFragmentLength', 'tlsFragmentInterval', 'tlsFragmentFallbackDelay', 'tlsRecordFragment', 'chainProxyProfileId', 'bypassDomains', 'bypassIps', 'tunStack', 'mtuSize', 'forceXhttpStreamUp', 'vpnCore']
         if (!changed.some(key => routingKeys.includes(key)) || connectionStateRef.current !== 'connected' || !window.electronAPI) return true
         pendingRouting.current = merged
         if (applyingRouting.current) return applyingRouting.current
@@ -876,17 +888,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 const profile = withEffectiveXhttpMode(active, snapshot.forceXhttpStreamUp)
                 const bypass = snapshot.bypassIranRoutes === true
                 const singboxProtos = new Set(['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'tuic', 'anytls', 'wireguard'])
-                const failoverEnabled = snapshot.autoFailover === true && singboxProtos.has(profile.protocol)
-                const failoverProfiles = failoverEnabled
-                    ? [
-                        profile,
-                        ...profilesRef.current
-                            .filter(p => p.id !== profile.id && singboxProtos.has(p.protocol) &&
-                                (profile.subscriptionId ? p.subscriptionId === profile.subscriptionId : true))
-                            .slice(0, 15)
-                            .map(p => withEffectiveXhttpMode(p, snapshot.forceXhttpStreamUp))
-                    ]
-                    : []
+                const smartFailover = snapshot.autoFailover === true && singboxProtos.has(profile.protocol)
                 const chainEntryProfile = snapshot.chainProxyProfileId
                     ? (() => {
                         const found = profilesRef.current.find(p =>
@@ -907,8 +909,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     lanProxyPort: snapshot.lanProxyPort || 10808,
                     splitTunnelMode: snapshot.splitTunnelMode || 'off',
                     splitTunnelApps: snapshot.splitTunnelApps || [],
-                    autoFailover: failoverEnabled && failoverProfiles.length >= 2,
-                    failoverProfiles: failoverProfiles.length >= 2 ? failoverProfiles : undefined,
+                    smartFailover,
                     tlsFragment: snapshot.tlsFragment === true,
                     tlsFragmentPackets: snapshot.tlsFragmentPackets || 'tlshello',
                     tlsFragmentLength: snapshot.tlsFragmentLength || '10-50',
@@ -956,6 +957,128 @@ export function VpnProvider({ children }: VpnProviderProps) {
         try { return await apply } finally { if (applyingRouting.current === apply) applyingRouting.current = null }
     }, [addLog])
 
+    const dismissFailoverNotice = useCallback(() => {
+        setFailoverNotice(null)
+    }, [])
+
+    const switchBackFromFailover = useCallback(async () => {
+        const notice = failoverNotice
+        if (!notice) return
+        const original = profilesRef.current.find(p => p.id === notice.fromProfileId)
+        setFailoverNotice(null)
+        if (!original) return
+        selectProfile(original)
+        await connectRef.current(original)
+    }, [failoverNotice, selectProfile])
+
+    handleFailoverTriggeredRef.current = async (payload) => {
+        const api = window.electronAPI
+        if (!api?.probeFailoverCandidates || failoverInProgressRef.current) return
+        if (connectionStateRef.current !== 'connected' || settingsRef.current.autoFailover !== true) return
+        const failed = currentProfileRef.current
+        if (!failed || (payload.profileId && failed.id !== payload.profileId)) return
+
+        const singboxProtos = new Set(['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'tuic', 'anytls', 'wireguard'])
+        const relayId = settingsRef.current.chainProxyProfileId || ''
+        const force = settingsRef.current.forceXhttpStreamUp
+        const vpnCore = settingsRef.current.vpnCore || 'auto'
+        const sameSub = failed.subscriptionId
+            ? profilesRef.current.filter(p =>
+                p.id !== failed.id &&
+                p.id !== relayId &&
+                p.subscriptionId === failed.subscriptionId &&
+                singboxProtos.has(p.protocol)
+            )
+            : []
+        const pool = sameSub.length > 0
+            ? sameSub
+            : profilesRef.current.filter(p =>
+                p.id !== failed.id &&
+                p.id !== relayId &&
+                singboxProtos.has(p.protocol)
+            )
+        const candidates = pool.slice(0, 12).map(p => ({ ...withEffectiveXhttpMode(p, force), vpnCore }))
+        if (candidates.length === 0) {
+            addLog({
+                profileId: failed.id,
+                profileName: failed.name,
+                level: 'warning',
+                message: `Smart Failover: "${failed.name}" timed out, but no backup servers are available.`
+            })
+            return
+        }
+
+        const flowId = connectFlowIdRef.current
+        failoverInProgressRef.current = true
+        setFailoverProbing(true)
+        addLog({
+            profileId: failed.id,
+            profileName: failed.name,
+            level: 'warning',
+            message: `Smart Failover: "${failed.name}" timed out (~10s). Testing ${candidates.length} backup servers...`
+        })
+
+        try {
+            const probe = await api.probeFailoverCandidates(candidates)
+            if (connectFlowIdRef.current !== flowId || probe.cancelled) return
+            const best = probe.bestProfileId
+                ? profilesRef.current.find(p => p.id === probe.bestProfileId)
+                : undefined
+            if (best) {
+                const nextFlowId = ++connectFlowIdRef.current
+                setCurrentProfile(best)
+                localStorage.setItem('vpn-selected-profile', best.id)
+                addLog({
+                    profileId: best.id,
+                    profileName: best.name,
+                    level: 'info',
+                    message: `Smart Failover: Switching from "${failed.name}" to "${best.name}" (${probe.latency}ms)...`
+                })
+                await performConnect(best, nextFlowId)
+                if (connectFlowIdRef.current === nextFlowId && connectionStateRef.current === 'connected') {
+                    setFailoverNotice({
+                        fromProfileId: failed.id,
+                        fromProfileName: failed.name,
+                        toProfileId: best.id,
+                        toProfileName: best.name,
+                        reason: payload.reason || 'Timed out (~10s)',
+                        latencyMs: probe.latency > 0 ? probe.latency : undefined,
+                        timestamp: Date.now()
+                    })
+                    addLog({
+                        profileId: best.id,
+                        profileName: best.name,
+                        level: 'success',
+                        message: `Smart Failover: Active server switched to "${best.name}" (${probe.latency}ms) after "${failed.name}" timed out`
+                    })
+                }
+            } else {
+                addLog({
+                    profileId: failed.id,
+                    profileName: failed.name,
+                    level: 'warning',
+                    message: `Smart Failover: No backup servers responded (local internet may be offline). Staying on "${failed.name}".`
+                })
+                if (probe.pausedTun && connectFlowIdRef.current === flowId) {
+                    const restoreFlowId = ++connectFlowIdRef.current
+                    await performConnect(failed, restoreFlowId)
+                }
+            }
+        } catch (err) {
+            if (connectFlowIdRef.current === flowId) {
+                addLog({
+                    profileId: failed.id,
+                    profileName: failed.name,
+                    level: 'warning',
+                    message: `Smart Failover check failed: ${String(err)}`
+                })
+            }
+        } finally {
+            failoverInProgressRef.current = false
+            setFailoverProbing(false)
+        }
+    }
+
     connectRef.current = connect
     disconnectRef.current = disconnect
 
@@ -974,6 +1097,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
         currentProfile,
         stats,
         originalIp,
+        failoverNotice,
+        failoverProbing,
+        switchBackFromFailover,
+        dismissFailoverNotice,
         openConnectGroupPrompt,
         isFetchingOpenConnectGroups,
         confirmOpenConnectGroup,
@@ -1008,6 +1135,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
         currentProfile,
         stats,
         originalIp,
+        failoverNotice,
+        failoverProbing,
+        switchBackFromFailover,
+        dismissFailoverNotice,
         openConnectGroupPrompt,
         isFetchingOpenConnectGroups,
         confirmOpenConnectGroup,

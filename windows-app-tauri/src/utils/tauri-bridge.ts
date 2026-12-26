@@ -62,6 +62,15 @@ export function setupTauriBridge() {
         disconnect: async () => {
             return await invoke('vpn_disconnect')
         },
+        setSmartFailover: async (enabled: boolean) => {
+            await invoke('vpn_set_smart_failover', { enabled })
+        },
+        probeFailoverCandidates: async (candidates: any[]) => {
+            return await invoke('vpn_probe_failover_candidates', { candidates })
+        },
+        onFailoverTriggered: (callback) => {
+            return subscription('vpn:failoverTriggered', callback)
+        },
         fetchOpenConnectGroups: async (serverAddress: string, port: number, skipCertificateVerification?: boolean) => {
             return await invoke('openconnect_fetch_groups', {
                 serverAddress,

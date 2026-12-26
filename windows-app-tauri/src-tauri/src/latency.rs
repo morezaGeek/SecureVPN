@@ -9,6 +9,51 @@ pub fn proxy_client(port: u16) -> Result<Client, String> {
         .build().map_err(|e| e.to_string())
 }
 
+pub fn health_client(port: u16) -> Result<Client, String> {
+    Client::builder().proxy(Proxy::all(format!("http://127.0.0.1:{port}")).map_err(|e| e.to_string())?)
+        .http1_only().tcp_nodelay(true).redirect(Policy::none())
+        .connect_timeout(Duration::from_millis(3500)).timeout(Duration::from_millis(3500))
+        .pool_max_idle_per_host(0)
+        .build().map_err(|e| e.to_string())
+}
+
+/// Fast end-to-end tunnel health probe racing two independent HTTPS 204 endpoints in parallel.
+/// Succeeds immediately as soon as EITHER endpoint responds with HTTP 2xx; fails only when BOTH
+/// endpoints fail or time out within 3.8s (preventing single-endpoint false positives).
+pub async fn health_probe(client: &Client) -> Result<i64, String> {
+    health_probe_urls(
+        client,
+        "https://www.gstatic.com/generate_204",
+        "https://cp.cloudflare.com/generate_204",
+    )
+    .await
+}
+
+pub async fn health_probe_urls(client: &Client, primary: &str, secondary: &str) -> Result<i64, String> {
+    tokio::time::timeout(Duration::from_millis(3800), async {
+        let mut f1 = Box::pin(request(client, primary));
+        let mut f2 = Box::pin(request(client, secondary));
+        tokio::select! {
+            r1 = &mut f1 => match r1 {
+                Ok(ms) => Ok(ms),
+                Err(e1) => match f2.await {
+                    Ok(ms) => Ok(ms),
+                    Err(e2) => Err(format!("{e1}; {e2}")),
+                },
+            },
+            r2 = &mut f2 => match r2 {
+                Ok(ms) => Ok(ms),
+                Err(e2) => match f1.await {
+                    Ok(ms) => Ok(ms),
+                    Err(e1) => Err(format!("{e1}; {e2}")),
+                },
+            },
+        }
+    })
+    .await
+    .map_err(|_| "Health probe timed out".to_owned())?
+}
+
 pub fn targets(custom: Option<&str>) -> Vec<String> {
     match custom.filter(|url| !url.trim().is_empty()) {
         Some(url) => {
@@ -69,6 +114,28 @@ mod tests {
         let client = Client::builder().no_proxy().http1_only().timeout(Duration::from_millis(200)).build().unwrap();
         let urls = vec!["http://127.0.0.1:1/unreachable".into(), format!("http://{address}/generate_204")];
         assert!(measure(&client, &urls).await.unwrap() > 0);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn health_probe_succeeds_if_either_endpoint_responds_and_fails_when_both_fail() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut data = [0u8; 1024];
+            let _ = socket.read(&mut data).await;
+            let _ = socket.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await;
+        });
+        let client = Client::builder().no_proxy().http1_only().timeout(Duration::from_millis(300)).build().unwrap();
+        let ok_ms = health_probe_urls(
+            &client,
+            "http://127.0.0.1:1/dead",
+            &format!("http://{address}/generate_204"),
+        ).await.unwrap();
+        assert!(ok_ms > 0);
+        let err = health_probe_urls(&client, "http://127.0.0.1:1/dead1", "http://127.0.0.1:1/dead2").await;
+        assert!(err.is_err());
         server.await.unwrap();
     }
 

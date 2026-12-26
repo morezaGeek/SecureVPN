@@ -360,9 +360,9 @@ export default function SettingsScreen() {
 
                 <div className="settings-row">
                     <div className="settings-label">
-                        <label className="settings-label-text" htmlFor="auto-failover">Smart Auto-Failover (urltest)</label>
+                        <label className="settings-label-text" htmlFor="auto-failover">Smart Auto-Failover</label>
                         <span className="settings-label-description" id="auto-failover-description">
-                            Continuously health-check servers in your active subscription every 3 minutes and automatically fail over to the fastest healthy server without dropping active connections
+                            Stay on your selected server while healthy. Automatically switches to a working backup server in your subscription only if the current server times out for ~10 seconds, and notifies you which server took over
                         </span>
                     </div>
                     <label className="toggle">

@@ -189,6 +189,16 @@ export interface ConnectionStats {
 }
 
 // Connection info
+export interface FailoverNotice {
+    fromProfileId: string
+    fromProfileName: string
+    toProfileId: string
+    toProfileName: string
+    reason: string
+    latencyMs?: number
+    timestamp: number
+}
+
 export interface VpnConnectionInfo {
     status: ConnectionState
     profile: VpnProfile | null

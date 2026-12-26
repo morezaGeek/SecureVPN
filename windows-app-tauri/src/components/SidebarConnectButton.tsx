@@ -9,6 +9,8 @@ export default function SidebarConnectButton() {
     const {
         connectionState,
         currentProfile,
+        failoverNotice,
+        failoverProbing,
         settings,
         stats,
         connect,
@@ -33,15 +35,17 @@ export default function SidebarConnectButton() {
 
     const statusLabel = isFetchingOpenConnectGroups
         ? 'Groups…'
-        : connectionState === 'connecting'
-            ? 'Connecting…'
-            : connectionState === 'disconnecting'
-                ? 'Disconnecting…'
-                : connectionState === 'connected'
-                    ? 'Connected'
-                    : isError
-                        ? 'Retry'
-                        : 'Connect'
+        : failoverProbing
+            ? 'Failover…'
+            : connectionState === 'connecting'
+                ? 'Connecting…'
+                : connectionState === 'disconnecting'
+                    ? 'Disconnecting…'
+                    : connectionState === 'connected'
+                        ? (failoverNotice ? 'Failover' : 'Connected')
+                        : isError
+                            ? 'Retry'
+                            : 'Connect'
 
     const stateClass = isTransitioning
         ? 'connecting'

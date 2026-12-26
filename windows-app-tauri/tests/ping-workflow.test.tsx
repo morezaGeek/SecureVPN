@@ -25,10 +25,10 @@ const fixtures = [profile('gozar-1','gozar'),profile('gozar-2','gozar'),profile(
 storage.set('vpn-storage-version','1.0.6'); storage.set('vpn-profiles',JSON.stringify(fixtures));
 storage.set('vpn-subscriptions',JSON.stringify([{id:'gozar',name:'GozarVPN',url:'https://example.com/a'},{id:'sale',name:'Sale',url:'https://example.com/b'}]))
 storage.set('vpn-last-screen','profiles');storage.set('vpn-selected-subscription','gozar')
-let context:any, pingListener:any, vpnListener:any, calls:any[]=[]
+let context:any, pingListener:any, vpnListener:any, failoverTriggerListener:any, calls:any[]=[]
 let pending:((result:any)=>void)[]=[]
 let latencyPending:((result:any)=>void)[]=[]
-const api={onVpnStateChanged:(fn:any)=>{vpnListener=fn;return ()=>{if(vpnListener===fn)vpnListener=()=>{}}},onVpnLog(){},onTrayConnect(){},onTrayDisconnect(){},onPingResult:(fn:any)=>pingListener=fn,
+const api={onVpnStateChanged:(fn:any)=>{vpnListener=fn;return ()=>{if(vpnListener===fn)vpnListener=()=>{}}},onFailoverTriggered:(fn:any)=>{failoverTriggerListener=fn;return ()=>{if(failoverTriggerListener===fn)failoverTriggerListener=null}},onVpnLog(){},onTrayConnect(){},onTrayDisconnect(){},onPingResult:(fn:any)=>pingListener=fn,
  batchRealDelay:(profiles:any[],url:any,requestId:string)=>{calls.push({ids:profiles.map(p=>p.id),requestId});return new Promise(resolve=>pending.push(resolve))},
  cancelPingTests:async()=>{},testLatency:()=>new Promise(resolve=>latencyPending.push(resolve)),fetchOriginalIp:async()=>'5.123.45.67',
  tcpPing:async()=>({success:true,latency:41}),httpPing:async()=>({success:true,latency:42})}
@@ -470,21 +470,46 @@ proxy-groups:
  assert.equal(adBlockPayloads.at(-1).blockMalware, true, 'Enabling Block Malware applies blockMalware=true to live connection');
  assert.equal(JSON.parse(storage.get('vpn-settings')!).blockAds, true);
  assert.equal(JSON.parse(storage.get('vpn-settings')!).blockMalware, true);
- // Phase 2: Auto-Connect & Smart Auto-Failover (urltest) switches persist and include failoverProfiles.
+ // Phase 2: Auto-Connect & Sticky Smart Auto-Failover (never jumps on startup; toggles live without dropping VPN; switches only on timeout & notifies user).
+ let smartFailoverCalls: boolean[] = [];
+ (api as any).setSmartFailover = async (enabled: boolean) => { smartFailoverCalls.push(enabled); };
+ (api as any).probeFailoverCandidates = async (cands: any[]) => ({
+  cancelled: false,
+  pausedTun: false,
+  bestProfileId: cands[0]?.id ?? null,
+  latency: 84,
+  tested: cands.length
+ });
  const autoConnectToggle = app.root.findByProps({ id: 'auto-connect' });
  const autoFailoverToggle = app.root.findByProps({ id: 'auto-failover' });
  assert.equal(autoConnectToggle.props.checked, false);
  assert.equal(autoFailoverToggle.props.checked, false);
+ const connectsBeforeFailover = adBlockPayloads.length;
  await flush(() => autoConnectToggle.props.onChange({ target: { checked: true } }));
  await flush(() => autoFailoverToggle.props.onChange({ target: { checked: true } }));
  assert.equal(JSON.parse(storage.get('vpn-settings')!).autoConnect, true);
  assert.equal(JSON.parse(storage.get('vpn-settings')!).autoFailover, true);
- assert.equal(adBlockPayloads.at(-1).autoFailover, true, 'Enabling Smart Auto-Failover sends autoFailover=true');
- assert.ok(Array.isArray(adBlockPayloads.at(-1).failoverProfiles) && adBlockPayloads.at(-1).failoverProfiles.length === 2, 'Sibling subscription servers are included as urltest failover candidates');
- // Phase 3: TLS Fragment & Proxy Chaining toggles persist and attach to live connect payload.
+ assert.equal(smartFailoverCalls.at(-1), true, 'Enabling Smart Auto-Failover arms native watchdog live');
+ assert.equal(adBlockPayloads.length, connectsBeforeFailover, 'Toggling Smart Auto-Failover while connected must NOT drop/reconnect active VPN');
+ // Verify connect payload uses sticky smartFailover=true and NEVER forces urltest failoverProfiles on startup.
  const tlsFragToggle = app.root.findByProps({ id: 'tls-fragment' });
  await flush(() => tlsFragToggle.props.onChange({ target: { checked: true } }));
  assert.equal(adBlockPayloads.at(-1).tlsFragment, true, 'Enabling TLS Fragment sends tlsFragment=true');
+ assert.equal(adBlockPayloads.at(-1).smartFailover, true, 'Connect payload enables sticky smartFailover watchdog');
+ assert.equal(adBlockPayloads.at(-1).autoFailover, undefined, 'Connect payload must NEVER pass urltest autoFailover that jumps countries at startup');
+ assert.equal(adBlockPayloads.at(-1).failoverProfiles, undefined, 'Connect payload must NEVER inject urltest failoverProfiles');
+ // Simulate sustained timeout trigger from Rust watchdog: must switch to healthy sibling gozar-2 AND visibly show Failover banner on HomeScreen!
+ assert.ok(typeof failoverTriggerListener === 'function', 'VpnProvider subscribes to onFailoverTriggered');
+ await flush(() => failoverTriggerListener({ session: 1, profileId: 'gozar-1', profileName: 'gozar-1', reason: 'Timed out (~10s)' }));
+ assert.equal(adBlockPayloads.at(-1).id, 'gozar-2', 'Timeout failover must connect to fastest healthy sibling backup');
+ await flush(() => button(app, 'Connection').props.onClick());
+ const homeTextAfterFailover = text(app.toJSON());
+ assert.ok(homeTextAfterFailover.includes('Smart Failover:') && homeTextAfterFailover.includes('gozar-1') && homeTextAfterFailover.includes('gozar-2') && homeTextAfterFailover.includes('84ms'), 'Home screen must clearly notify user which backup server took over');
+ await flush(() => button(app, 'Switch back').props.onClick());
+ assert.equal(adBlockPayloads.at(-1).id, 'gozar-1', 'Clicking Switch back returns to the original selected server');
+ assert.ok(!text(app.toJSON()).includes('Smart Failover:'), 'Failover banner clears after switching back');
+ await flush(() => button(app, 'Settings').props.onClick());
+ // Phase 3: Proxy Chaining attaches chainEntryProfile.
  const chainSelect = app.root.findByProps({ id: 'chain-proxy-select' });
  await flush(() => chainSelect.props.onChange({ target: { value: 'sale-1' } }));
  assert.equal(adBlockPayloads.at(-1).chainEntryProfile?.id, 'sale-1', 'Selecting a chain relay attaches chainEntryProfile');

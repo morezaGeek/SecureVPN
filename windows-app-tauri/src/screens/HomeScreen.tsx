@@ -1,5 +1,5 @@
 import { useVpn } from '../context/VpnContext'
-import { Power, ArrowUp, ArrowDown, Clock, Globe, Shield, MapPin, Zap, Cpu, Activity, HardDrive, ChevronRight } from 'lucide-react'
+import { Power, ArrowUp, ArrowDown, Clock, Globe, Shield, MapPin, Zap, Cpu, Activity, HardDrive, ChevronRight, RefreshCw, RotateCcw, X } from 'lucide-react'
 import { formatBytes, formatBits, formatDuration } from '../types'
 import { getFlag } from '../components/Flags'
 import { detectCountryCode, getCountryName, stripFlagEmojis } from '../utils/flags'
@@ -34,7 +34,7 @@ const CONNECTED_SPARKLES: Array<{ top: string; left: string; size: number; tail:
 ]
 
 export default function HomeScreen() {
-    const { connectionState, currentProfile, stats, originalIp, profiles, subscriptions, settings, selectProfile, connect, disconnect, isFetchingOpenConnectGroups } = useVpn()
+    const { connectionState, currentProfile, stats, originalIp, failoverNotice, failoverProbing, switchBackFromFailover, dismissFailoverNotice, profiles, subscriptions, settings, selectProfile, connect, disconnect, isFetchingOpenConnectGroups } = useVpn()
     const orderedProfiles = orderProfilesBySubscription(profiles, subscriptions)
     const [latency, setLatency] = useState<number | null>(null)
     const [isTestingLatency, setIsTestingLatency] = useState(false)
@@ -339,6 +339,44 @@ export default function HomeScreen() {
                             {detailEndpoint ? ` • ${detailEndpoint}` : ''}
                             {' '}<SubscriptionBadge profile={currentProfile} subscriptions={subscriptions} />
                         </p>
+                    )}
+                    {failoverProbing && (
+                        <div className="failover-banner failover-probing" role="status">
+                            <RefreshCw size={14} className="spin-icon" aria-hidden="true" />
+                            <span>Server timed out — checking backup servers…</span>
+                        </div>
+                    )}
+                    {!failoverProbing && failoverNotice && connectionState === 'connected' && (
+                        <div className="failover-banner" role="status">
+                            <div className="failover-banner-text">
+                                <Zap size={14} aria-hidden="true" />
+                                <span>
+                                    <strong>Smart Failover:</strong>{' '}
+                                    {stripFlagEmojis(failoverNotice.fromProfileName)} → {stripFlagEmojis(failoverNotice.toProfileName)}
+                                    {failoverNotice.latencyMs ? ` (${failoverNotice.latencyMs}ms)` : ''}
+                                </span>
+                            </div>
+                            <div className="failover-banner-actions">
+                                <button
+                                    type="button"
+                                    className="failover-banner-btn"
+                                    onClick={() => { void switchBackFromFailover() }}
+                                    title={`Switch back to ${failoverNotice.fromProfileName}`}
+                                >
+                                    <RotateCcw size={12} aria-hidden="true" />
+                                    <span>Switch back</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="failover-banner-dismiss"
+                                    onClick={dismissFailoverNotice}
+                                    aria-label="Dismiss failover notice"
+                                    title="Dismiss"
+                                >
+                                    <X size={13} aria-hidden="true" />
+                                </button>
+                            </div>
+                        </div>
                     )}
                 </div>
             </div>

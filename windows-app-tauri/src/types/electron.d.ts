@@ -96,6 +96,21 @@ export interface ElectronAPI {
     getCoreVersions?: () => Promise<{ singbox: string | null; xray: string | null }>
     connect: (profile: any) => Promise<{ success: boolean; error?: string }>
     disconnect: () => Promise<{ success: boolean; error?: string }>
+    setSmartFailover?: (enabled: boolean) => Promise<void>
+    probeFailoverCandidates?: (candidates: any[]) => Promise<{
+        cancelled: boolean
+        pausedTun: boolean
+        bestProfileId: string | null
+        latency: number
+        tested?: number
+    }>
+    onFailoverTriggered?: (callback: (payload: {
+        session: number
+        profileId: string
+        profileName: string
+        reason: string
+        detail?: string
+    }) => void) => void | (() => void)
     fetchOpenConnectGroups?: (serverAddress: string, port: number, skipCertificateVerification?: boolean) => Promise<{
         success: boolean
         groups: Array<{ value: string; label: string; selected?: boolean }>

@@ -2489,3 +2489,93 @@ dialog.native-qr-dialog::backdrop {
 [dir="rtl"] body {
   font-family: 'Segoe UI', 'Vazirmatn', 'Tahoma', system-ui, sans-serif;
 }
+
+/* ===== Smart Auto-Failover Visible Banner ===== */
+.failover-banner {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fbbf24;
+  font-size: 12px;
+  line-height: 1.4;
+  max-width: 100%;
+}
+
+.failover-banner.failover-probing {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: #93c5fd;
+}
+
+.failover-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.failover-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.failover-banner-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.failover-banner-btn:hover {
+  background: rgba(245, 158, 11, 0.28);
+}
+
+.failover-banner-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: #fbbf24;
+  cursor: pointer;
+}
+
+.failover-banner-dismiss:hover {
+  background: rgba(245, 158, 11, 0.2);
+}
+
+[data-theme="light"] .failover-banner {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(217, 119, 6, 0.45);
+  color: #92400e;
+}
+
+[data-theme="light"] .failover-banner-btn {
+  color: #92400e;
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+[data-theme="light"] .failover-banner-dismiss {
+  color: #92400e;
+}
+
+.spin-icon {
+  animation: spin 1s linear infinite;
+}

@@ -750,6 +750,9 @@ pub async fn spawn_xray(
             return;
         }
         let app_state = app_monitor.state::<crate::commands::AppState>();
+        if app_state.failover_probing.load(Ordering::SeqCst) {
+            return;
+        }
         crate::commands::kill_active_pids(&app_state).await;
         let mut state = vpn_state.lock().await;
         if session_id.load(Ordering::SeqCst) != session {

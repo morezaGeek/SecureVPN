@@ -29,6 +29,7 @@ export default function SettingsScreen() {
     const [backupPassword, setBackupPassword] = useState<string>('')
     const [backupStatus, setBackupStatus] = useState<string>('')
     const [backupBusy, setBackupBusy] = useState<boolean>(false)
+    const [autostartError, setAutostartError] = useState<string>('')
 
     const handleExportSvpn = async () => {
         const api = window.electronAPI
@@ -277,14 +278,30 @@ export default function SettingsScreen() {
 
                 <div className="settings-row">
                     <div className="settings-label">
-                        <span className="settings-label-text">Start with Windows</span>
-                        <span className="settings-label-description">Launch Secure VPN when Windows starts</span>
+                        <label className="settings-label-text" htmlFor="start-with-windows">Start with Windows</label>
+                        <span className="settings-label-description" id="start-with-windows-description">
+                            Launch Secure VPN automatically (elevated, no UAC prompt) when you sign in to Windows
+                        </span>
+                        {autostartError && (
+                            <span className="settings-label-description" role="alert" style={{ color: 'var(--error-red)', marginTop: '4px' }}>
+                                {autostartError}
+                            </span>
+                        )}
                     </div>
                     <label className="toggle">
                         <input
+                            id="start-with-windows"
                             type="checkbox"
+                            role="switch"
+                            aria-describedby="start-with-windows-description"
                             checked={settings.startWithWindows}
-                            onChange={e => updateSettings({ startWithWindows: e.target.checked })}
+                            onChange={async e => {
+                                setAutostartError('')
+                                const ok = await updateSettings({ startWithWindows: e.target.checked })
+                                if (!ok) {
+                                    setAutostartError('Could not update Windows Task Scheduler startup entry. Run Secure VPN as Administrator and retry.')
+                                }
+                            }}
                         />
                         <span className="toggle-slider"></span>
                     </label>

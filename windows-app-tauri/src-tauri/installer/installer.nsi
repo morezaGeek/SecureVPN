@@ -885,9 +885,12 @@ Section Uninstall
   ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
   ; This ensures the program does not launch automatically after uninstallation if it exists.
   ; If it doesn't exist, it does nothing.
-  ; We do this when not updating (to preserve the registry value on updates)
+  ; Removes the Autostart task and legacy HKCU Run key if they exist (preserved on updates).
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    nsExec::ExecToStack `"$SYSDIR\schtasks.exe" /Delete /TN "SecureVPN-AutoStart" /F`
+    Pop $0
+    Pop $1
   ${EndIf}
 
   ; Delete app data if the checkbox is selected

@@ -1,6 +1,7 @@
 mod system_proxy;
 mod latency;
 mod update_transfer;
+mod autostart;
 mod commands;
 mod core_process;
 mod core_updater;
@@ -175,6 +176,8 @@ pub fn run() {
             app_minimize,
             app_maximize,
             app_close,
+            autostart::app_get_autostart,
+            autostart::app_set_autostart,
             vpn_get_state,
             vpn_get_core_versions,
             vpn_connect,

@@ -470,7 +470,9 @@ proxy-groups:
  assert.equal(adBlockPayloads.at(-1).blockMalware, true, 'Enabling Block Malware applies blockMalware=true to live connection');
  assert.equal(JSON.parse(storage.get('vpn-settings')!).blockAds, true);
  assert.equal(JSON.parse(storage.get('vpn-settings')!).blockMalware, true);
- // Phase 2: Auto-Connect & Sticky Smart Auto-Failover (never jumps on startup; toggles live without dropping VPN; switches only on timeout & notifies user).
+ // Phase 2: Start with Windows (Task Scheduler), Auto-Connect & Sticky Smart Auto-Failover (never jumps on startup; toggles live without dropping VPN; switches only on timeout & notifies user).
+ let autostartCalls: boolean[] = [];
+ (api as any).setAutostart = async (enabled: boolean) => { autostartCalls.push(enabled); return { enabled, method: 'task_scheduler' }; };
  let smartFailoverCalls: boolean[] = [];
  (api as any).setSmartFailover = async (enabled: boolean) => { smartFailoverCalls.push(enabled); };
  (api as any).probeFailoverCandidates = async (cands: any[]) => ({
@@ -480,6 +482,13 @@ proxy-groups:
   latency: 84,
   tested: cands.length
  });
+ const startWithWinToggle = app.root.findByProps({ id: 'start-with-windows' });
+ assert.equal(startWithWinToggle.props.checked, false);
+ await flush(() => startWithWinToggle.props.onChange({ target: { checked: true } }));
+ assert.equal(autostartCalls.at(-1), true, 'Enabling Start with Windows registers Task Scheduler logon task');
+ assert.equal(JSON.parse(storage.get('vpn-settings')!).startWithWindows, true);
+ await flush(() => startWithWinToggle.props.onChange({ target: { checked: false } }));
+ assert.equal(autostartCalls.at(-1), false, 'Disabling Start with Windows removes Task Scheduler logon task');
  const autoConnectToggle = app.root.findByProps({ id: 'auto-connect' });
  const autoFailoverToggle = app.root.findByProps({ id: 'auto-failover' });
  assert.equal(autoConnectToggle.props.checked, false);

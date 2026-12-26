@@ -869,6 +869,31 @@ export function VpnProvider({ children }: VpnProviderProps) {
         const merged = { ...previous, ...sanitizedSettings }
         settingsRef.current = merged
         setSettings(merged)
+        // Register or remove the elevated Windows Task Scheduler logon task immediately.
+        if (changed.includes('startWithWindows') && window.electronAPI?.setAutostart) {
+            try {
+                await window.electronAPI.setAutostart(merged.startWithWindows === true)
+                addLog({
+                    profileId: 'system',
+                    profileName: 'System',
+                    level: 'success',
+                    message: merged.startWithWindows
+                        ? 'Start with Windows enabled (elevated Task Scheduler logon task registered)'
+                        : 'Start with Windows disabled (Windows startup task removed)'
+                })
+            } catch (err) {
+                const reverted = { ...merged, startWithWindows: previous.startWithWindows }
+                settingsRef.current = reverted
+                setSettings(reverted)
+                addLog({
+                    profileId: 'system',
+                    profileName: 'System',
+                    level: 'error',
+                    message: `Start with Windows failed: ${String(err)}`
+                })
+                return false
+            }
+        }
         // Toggling Smart Auto-Failover arms/disarms the health watchdog immediately without dropping VPN.
         if (changed.includes('autoFailover') && window.electronAPI?.setSmartFailover) {
             void window.electronAPI.setSmartFailover(merged.autoFailover === true)
@@ -1082,15 +1107,67 @@ export function VpnProvider({ children }: VpnProviderProps) {
     connectRef.current = connect
     disconnectRef.current = disconnect
 
-    // One-shot Auto-Connect on startup when enabled
+    // Sync saved Start with Windows preference with Windows Task Scheduler once on startup
+    // (automatically migrates users who enabled the toggle before v2.0.61 or moved install path).
+    const autostartSyncedRef = useRef(false)
+    useEffect(() => {
+        if (!loaded || autostartSyncedRef.current) return
+        autostartSyncedRef.current = true
+        if (settings.startWithWindows === true && window.electronAPI?.setAutostart) {
+            void window.electronAPI.setAutostart(true).then(() => {
+                addLog({
+                    profileId: 'system',
+                    profileName: 'System',
+                    level: 'info',
+                    message: 'Verified Start with Windows logon task (elevated)'
+                })
+            }).catch((err) => {
+                addLog({
+                    profileId: 'system',
+                    profileName: 'System',
+                    level: 'warning',
+                    message: `Could not verify Start with Windows task: ${String(err)}`
+                })
+            })
+        }
+    }, [loaded, settings.startWithWindows, addLog])
+
+    // Resilient Auto-Connect on startup when enabled (retries briefly if Windows Wi-Fi/DHCP
+    // is still initializing right after sign-in/reboot, and aborts immediately on user cancel).
     const autoConnectTriggeredRef = useRef(false)
     useEffect(() => {
         if (!loaded || autoConnectTriggeredRef.current) return
         if (settings.autoConnect === true && currentProfile && connectionState === 'disconnected') {
             autoConnectTriggeredRef.current = true
-            void connectRef.current(currentProfile)
+            const target = currentProfile
+            let cancelled = false
+            void (async () => {
+                const retryDelaysMs = [4000, 7000, 10000]
+                await connectRef.current(target)
+                for (let i = 0; i < retryDelaysMs.length; i++) {
+                    const lastFlow = connectFlowIdRef.current
+                    if (cancelled || connectionStateRef.current === 'connected' || connectionStateRef.current === 'connecting') {
+                        return
+                    }
+                    if (connectionStateRef.current !== 'error') {
+                        return
+                    }
+                    addLog({
+                        profileId: target.id,
+                        profileName: target.name,
+                        level: 'info',
+                        message: `Startup auto-connect retry ${i + 1}/${retryDelaysMs.length} in ${retryDelaysMs[i] / 1000}s (waiting for network)...`
+                    })
+                    await new Promise(resolve => setTimeout(resolve, retryDelaysMs[i]))
+                    if (cancelled || connectFlowIdRef.current !== lastFlow || connectionStateRef.current !== 'error') {
+                        return
+                    }
+                    await connectRef.current(target)
+                }
+            })()
+            return () => { cancelled = true }
         }
-    }, [loaded, settings.autoConnect, currentProfile, connectionState])
+    }, [loaded, settings.autoConnect, currentProfile, connectionState, addLog])
 
     const contextValue = useMemo(() => ({
         connectionState,

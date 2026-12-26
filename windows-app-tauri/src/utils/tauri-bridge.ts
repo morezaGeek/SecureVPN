@@ -50,6 +50,12 @@ export function setupTauriBridge() {
                 console.error('Close error:', err)
             }
         },
+        getAutostart: async () => {
+            return await invoke('app_get_autostart')
+        },
+        setAutostart: async (enabled: boolean) => {
+            return await invoke('app_set_autostart', { enabled })
+        },
         getVpnState: async () => {
             return await invoke('vpn_get_state')
         },

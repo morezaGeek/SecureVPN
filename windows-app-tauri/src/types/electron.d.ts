@@ -92,6 +92,8 @@ export interface ElectronAPI {
     minimize: () => Promise<void>
     maximize: () => Promise<void>
     close: () => Promise<void>
+    getAutostart?: () => Promise<{ enabled: boolean; launchedAtBoot: boolean }>
+    setAutostart?: (enabled: boolean) => Promise<{ enabled: boolean; method: string }>
     getVpnState: () => Promise<VpnState>
     getCoreVersions?: () => Promise<{ singbox: string | null; xray: string | null }>
     connect: (profile: any) => Promise<{ success: boolean; error?: string }>

@@ -63,8 +63,11 @@ impl WfpKillSwitch {
             ks.add_remote_port_permit(FWPM_LAYER_ALE_AUTH_CONNECT_V4, 4500)?;
         }
 
-        // 3. Permit TUN adapter source subnet (172.19.0.0/30) and any dynamic VPN adapter local IPs (e.g. IKEv2)
+        // 3. Permit TUN adapter source subnet (172.19.0.0/30), Windows Mobile Hotspot ICS subnet (192.168.137.0/24),
+        // and any dynamic VPN adapter local IPs (e.g. IKEv2). Both are private non-internet local subnets.
         ks.add_local_ipv4_subnet_permit(Ipv4Addr::new(172, 19, 0, 0), 0xFFFF_FFFC)?;
+        ks.add_local_ipv4_subnet_permit(Ipv4Addr::new(192, 168, 137, 0), 0xFFFF_FF00)?;
+        ks.add_remote_ipv4_subnet_permit(Ipv4Addr::new(192, 168, 137, 0), 0xFFFF_FF00)?;
         for local_ip in &cfg.allowed_local_ipv4s {
             ks.add_local_ipv4_subnet_permit(*local_ip, 0xFFFF_FFFF)?;
         }

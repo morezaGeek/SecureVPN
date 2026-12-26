@@ -1,5 +1,22 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react'
-import { VpnProfile, ConnectionState, ConnectionStats, ConnectionLog, AppSettings, createDefaultSettings, VpnSubscription, createDefaultProfile, withEffectiveXhttpMode, OpenConnectAuthGroup, OpenConnectGroupPrompt, FailoverNotice } from '../types'
+import { VpnProfile, ConnectionState, ConnectionStats, ConnectionLog, AppSettings, createDefaultSettings, VpnSubscription, createDefaultProfile, withEffectiveXhttpMode, OpenConnectAuthGroup, OpenConnectGroupPrompt, FailoverNotice, generateHotspotPassword } from '../types'
+import type { HotspotStartConfig, HotspotStatus } from '../types/electron'
+
+const DEFAULT_HOTSPOT_STATUS: HotspotStatus = {
+    state: 'stopped',
+    ssid: '',
+    band: 'auto',
+    sharingMode: 'wifi-idle',
+    internetAdapter: null,
+    uplinkAdapter: null,
+    apAdapter: null,
+    gateway: null,
+    clients: 0,
+    maxClients: 8,
+    devices: [],
+    message: null,
+    updatedAt: 0
+}
 
 interface VpnContextType {
     // Connection state
@@ -52,6 +69,11 @@ interface VpnContextType {
     // Settings
     settings: AppSettings
     updateSettings: (settings: Partial<AppSettings>) => Promise<boolean>
+
+    // Wi-Fi VPN Hotspot
+    hotspotStatus: HotspotStatus
+    startHotspot: (config: HotspotStartConfig) => Promise<HotspotStatus>
+    stopHotspot: () => Promise<HotspotStatus>
 }
 
 const VpnContext = createContext<VpnContextType | null>(null)
@@ -116,6 +138,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
 
     const [logs, setLogs] = useState<ConnectionLog[]>([])
     const [settings, setSettings] = useState<AppSettings>(createDefaultSettings())
+    const [hotspotStatus, setHotspotStatus] = useState<HotspotStatus>(DEFAULT_HOTSPOT_STATUS)
     const [loaded, setLoaded] = useState(false)
     const [openConnectGroupPrompt, setOpenConnectGroupPrompt] = useState<OpenConnectGroupPrompt | null>(null)
     const [isFetchingOpenConnectGroups, setIsFetchingOpenConnectGroups] = useState(false)
@@ -168,10 +191,19 @@ export function VpnProvider({ children }: VpnProviderProps) {
 
         if (savedSettings) {
             try {
-                setSettings({ ...createDefaultSettings(), ...JSON.parse(savedSettings) })
+                const parsed = { ...createDefaultSettings(), ...JSON.parse(savedSettings) }
+                if (!parsed.hotspotPassword || parsed.hotspotPassword.length < 8) {
+                    parsed.hotspotPassword = generateHotspotPassword(10)
+                }
+                setSettings(parsed)
             } catch (e) {
                 console.error('Failed to load settings:', e)
             }
+        } else {
+            setSettings(prev => ({
+                ...prev,
+                hotspotPassword: prev.hotspotPassword || generateHotspotPassword(10)
+            }))
         }
         setLoaded(true)
 
@@ -222,6 +254,13 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 void handleFailoverTriggeredRef.current(payload)
             })
 
+            const disposeHotspot = window.electronAPI.onHotspotStatusChanged?.((nextStatus) => {
+                setHotspotStatus(nextStatus)
+            })
+            void window.electronAPI.getHotspotStatus?.().then(st => {
+                if (st) setHotspotStatus(st)
+            }).catch(() => {})
+
             window.electronAPI.onPingResult?.((res) => {
                 if (res.requestId) acceptPing(res.profileId, res.latency, res.mode as any, res.requestId)
             })
@@ -249,6 +288,7 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 window.removeEventListener('focus', sync)
                 if (typeof dispose === 'function') dispose()
                 if (typeof disposeFailover === 'function') disposeFailover()
+                if (typeof disposeHotspot === 'function') disposeHotspot()
             }
         }
     }, [])
@@ -632,6 +672,15 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     openConnectServerDns: activeSettings.openConnectServerDns,
                     vpnCore: activeSettings.vpnCore || 'auto',
                     connectionMode: activeSettings.connectionMode || 'vpn',
+                    hotspotAutoStart: activeSettings.hotspotAutoStart === true,
+                    hotspotConfig: (activeSettings.hotspotSsid && (activeSettings.hotspotPassword || '').length >= 8)
+                        ? {
+                            ssid: activeSettings.hotspotSsid,
+                            password: activeSettings.hotspotPassword,
+                            band: 'auto',
+                            adapterId: activeSettings.hotspotAdapterId || null
+                        }
+                        : undefined,
                     singboxConfig: effective.singboxConfig ? {
                         ...effective.singboxConfig,
                         mtu: activeSettings.mtuSize, // Pass MTU from app settings
@@ -1169,6 +1218,24 @@ export function VpnProvider({ children }: VpnProviderProps) {
         }
     }, [loaded, settings.autoConnect, currentProfile, connectionState, addLog])
 
+    const startHotspot = useCallback(async (config: HotspotStartConfig): Promise<HotspotStatus> => {
+        if (!window.electronAPI?.startHotspot) {
+            throw new Error('Wi-Fi VPN Hotspot is only available in the Windows desktop app.')
+        }
+        const status = await window.electronAPI.startHotspot(config)
+        setHotspotStatus(status)
+        return status
+    }, [])
+
+    const stopHotspot = useCallback(async (): Promise<HotspotStatus> => {
+        if (!window.electronAPI?.stopHotspot) {
+            return DEFAULT_HOTSPOT_STATUS
+        }
+        const status = await window.electronAPI.stopHotspot()
+        setHotspotStatus(status)
+        return status
+    }, [])
+
     const contextValue = useMemo(() => ({
         connectionState,
         currentProfile,
@@ -1206,7 +1273,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
         addLog,
         clearLogs,
         settings,
-        updateSettings
+        updateSettings,
+        hotspotStatus,
+        startHotspot,
+        stopHotspot
     }), [
         connectionState,
         currentProfile,
@@ -1244,7 +1314,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
         addLog,
         clearLogs,
         settings,
-        updateSettings
+        updateSettings,
+        hotspotStatus,
+        startHotspot,
+        stopHotspot
     ])
 
     return (

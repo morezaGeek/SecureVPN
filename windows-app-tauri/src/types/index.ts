@@ -255,6 +255,11 @@ export interface AppSettings {
     killSwitch?: boolean
     allowLan?: boolean
     lanProxyPort?: number
+    hotspotSsid?: string
+    hotspotPassword?: string
+    hotspotBand?: 'auto' | '2.4' | '5'
+    hotspotAdapterId?: string
+    hotspotAutoStart?: boolean
     splitTunnelMode?: 'off' | 'exclude' | 'include'
     splitTunnelApps?: string[]
     bypassDomains?: string[]
@@ -340,12 +345,17 @@ export function createDefaultSettings(): AppSettings {
         notifications: true,
         tunStack: 'system',
         bypassPrivateIps: true,
-        bypassIranRoutes: false,
+        bypassIranRoutes: true,
         blockAds: false,
         blockMalware: false,
         killSwitch: false,
         allowLan: false,
         lanProxyPort: 10808,
+        hotspotSsid: 'SecureVPN-Hotspot',
+        hotspotPassword: '',
+        hotspotBand: 'auto',
+        hotspotAdapterId: '',
+        hotspotAutoStart: false,
         splitTunnelMode: 'off',
         splitTunnelApps: [],
         bypassDomains: [],
@@ -358,6 +368,18 @@ export function createDefaultSettings(): AppSettings {
         vpnCore: 'auto',
         connectionMode: 'vpn'
     }
+}
+
+// Generate a readable random WPA2/WPA3 hotspot password (8-63 chars)
+export function generateHotspotPassword(length = 10): string {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789'
+    const bytes = new Uint8Array(length)
+    crypto.getRandomValues(bytes)
+    let out = ''
+    for (let i = 0; i < length; i++) {
+        out += alphabet[bytes[i] % alphabet.length]
+    }
+    return out
 }
 
 // Format bytes

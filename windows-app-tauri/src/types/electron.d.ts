@@ -78,6 +78,59 @@ export interface RulesInstallResult {
     totalBytes: number
 }
 
+export type HotspotLifecycleState = 'stopped' | 'starting' | 'running' | 'stopping' | 'failed'
+export type HotspotBand = 'auto' | '2.4' | '5'
+export type HotspotSharingMode = 'lan-to-wifi' | 'wifi-repeater' | 'wifi-idle' | 'no-wifi'
+
+export interface HotspotStartConfig {
+    ssid: string
+    password: string
+    band?: HotspotBand
+    adapterId?: string | null
+}
+
+export interface HotspotAdapter {
+    id: string
+    name: string
+    description: string
+    status: string
+}
+
+export interface HotspotClient {
+    mac: string
+    hosts: string[]
+}
+
+export interface HotspotStatus {
+    state: HotspotLifecycleState
+    ssid: string
+    band: string
+    sharingMode?: HotspotSharingMode
+    internetAdapter?: string | null
+    uplinkAdapter?: string | null
+    apAdapter?: string | null
+    gateway?: string | null
+    clients: number
+    maxClients: number
+    devices: HotspotClient[]
+    message?: string | null
+    updatedAt: number
+}
+
+export interface HotspotPrerequisites {
+    supported: boolean
+    hasWifiAdapter: boolean
+    wifiAdapters: HotspotAdapter[]
+    sharingMode: HotspotSharingMode
+    internetAdapter?: string | null
+    uplinkAdapter?: string | null
+    uplinkReady: boolean
+    tetheringCapability: string
+    externalHotspotActive: boolean
+    serviceAvailable: boolean
+    note?: string | null
+}
+
 export interface ElectronAPI {
     checkUpdate: () => Promise<UpdateInfo | null>
     installUpdate: () => Promise<void>
@@ -143,6 +196,12 @@ export interface ElectronAPI {
     fetchOriginalIp: () => Promise<string>
     listRunningApps?: () => Promise<string[]>
     getLocalLanIps?: () => Promise<string[]>
+    getHotspotStatus?: () => Promise<HotspotStatus>
+    listHotspotAdapters?: () => Promise<HotspotAdapter[]>
+    checkHotspotPrerequisites?: () => Promise<HotspotPrerequisites>
+    startHotspot?: (config: HotspotStartConfig) => Promise<HotspotStatus>
+    stopHotspot?: () => Promise<HotspotStatus>
+    onHotspotStatusChanged?: (callback: (status: HotspotStatus) => void) => void | (() => void)
     getUsageHistory?: () => Promise<{
         days: Array<{ date: string; rx: number; tx: number; sessions: number; durationSec: number }>
         totals: {

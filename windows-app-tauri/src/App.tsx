@@ -1,20 +1,54 @@
 import { useState, useEffect } from 'react'
-import { VpnProvider } from './context/VpnContext'
+import { VpnProvider, useVpn } from './context/VpnContext'
 import { ThemeProvider } from './context/ThemeContext'
 import { LanguageProvider, useLanguage } from './context/LanguageContext'
 import HomeScreen from './screens/HomeScreen'
 import ProfilesScreen from './screens/ProfilesScreen'
 import UsageScreen from './screens/UsageScreen'
+import HotspotScreen from './screens/HotspotScreen'
 import SettingsScreen from './screens/SettingsScreen'
 import LogsScreen from './screens/LogsScreen'
-import { Home, User, Settings, FileText, BarChart3, Minus, Square, X, Shield } from 'lucide-react'
+import { Home, User, Settings, FileText, BarChart3, Wifi, Minus, Square, X, Shield } from 'lucide-react'
 import { UpdateProvider, useUpdates } from './context/UpdateContext'
 import UpdateButton from './components/UpdateButton'
 import SidebarConnectButton from './components/SidebarConnectButton'
 import OpenConnectGroupDialog from './components/OpenConnectGroupDialog'
 import packageJson from '../package.json'
 
-type Screen = 'home' | 'profiles' | 'usage' | 'settings' | 'logs'
+type Screen = 'home' | 'profiles' | 'usage' | 'hotspot' | 'settings' | 'logs'
+
+function HotspotNavBadge() {
+    const { hotspotStatus } = useVpn()
+    if (hotspotStatus.state !== 'running' && hotspotStatus.state !== 'starting') return null
+    return (
+        <span
+            style={{
+                marginInlineStart: 'auto',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                fontSize: '0.68rem',
+                fontWeight: 700,
+                padding: '1px 6px',
+                borderRadius: '999px',
+                background: hotspotStatus.state === 'running' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.2)',
+                color: hotspotStatus.state === 'running' ? 'var(--accent-green)' : '#fbbf24'
+            }}
+            aria-label={hotspotStatus.state === 'running' ? `Hotspot active with ${hotspotStatus.clients} devices` : 'Hotspot starting'}
+        >
+            <span
+                style={{
+                    width: '6px',
+                    height: '6px',
+                    borderRadius: '50%',
+                    background: hotspotStatus.state === 'running' ? 'var(--accent-green)' : '#fbbf24'
+                }}
+                aria-hidden="true"
+            />
+            {hotspotStatus.state === 'running' ? hotspotStatus.clients : '…'}
+        </span>
+    )
+}
 
 function SettingsNavBadge() {
     const { coreUpdatesAvailableCount } = useUpdates()
@@ -26,7 +60,7 @@ function AppShell() {
     const { t } = useLanguage()
     const [currentScreen, setCurrentScreen] = useState<Screen>(() => {
         const saved = localStorage.getItem('vpn-last-screen')
-        return ['home', 'profiles', 'usage', 'settings', 'logs'].includes(saved || '') ? saved as Screen : 'home'
+        return ['home', 'profiles', 'usage', 'hotspot', 'settings', 'logs'].includes(saved || '') ? saved as Screen : 'home'
     })
 
     useEffect(() => { localStorage.setItem('vpn-last-screen', currentScreen) }, [currentScreen])
@@ -85,6 +119,14 @@ function AppShell() {
                             <span>{t('nav.usage')}</span>
                         </button>
                         <button
+                            className={`nav-item ${currentScreen === 'hotspot' ? 'active' : ''}`}
+                            onClick={() => setCurrentScreen('hotspot')}
+                        >
+                            <Wifi size={20} />
+                            <span>{t('nav.hotspot')}</span>
+                            <HotspotNavBadge />
+                        </button>
+                        <button
                             className={`nav-item ${currentScreen === 'settings' ? 'active' : ''}`}
                             onClick={() => setCurrentScreen('settings')}
                         >
@@ -116,6 +158,7 @@ function AppShell() {
                     {currentScreen === 'home' && <HomeScreen />}
                     {currentScreen === 'profiles' && <ProfilesScreen />}
                     {currentScreen === 'usage' && <UsageScreen />}
+                    {currentScreen === 'hotspot' && <HotspotScreen />}
                     {currentScreen === 'settings' && <SettingsScreen />}
                     {currentScreen === 'logs' && <LogsScreen />}
                 </main>

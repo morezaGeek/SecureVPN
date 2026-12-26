@@ -5,6 +5,7 @@ mod autostart;
 mod commands;
 mod core_process;
 mod core_updater;
+mod hotspot;
 mod rules_updater;
 pub mod iran_ips;
 mod openconnect;
@@ -68,6 +69,7 @@ pub fn run() {
         .manage(updater::UpdateState::default())
         .manage(core_updater::CoreUpdateState::default())
         .manage(rules_updater::RulesUpdateState::default())
+        .manage(hotspot::HotspotManager::default())
         .manage(commands::PingTestState::default())
         .setup(|app| {
             // Restore original Windows proxy settings on startup (clean recovery after crash/power loss)
@@ -208,6 +210,11 @@ pub fn run() {
             rules_updater::rules_get_status,
             rules_updater::rules_check_updates,
             rules_updater::rules_install_update,
+            hotspot::hotspot_get_status,
+            hotspot::hotspot_list_adapters,
+            hotspot::hotspot_check_prerequisites,
+            hotspot::hotspot_start,
+            hotspot::hotspot_stop,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

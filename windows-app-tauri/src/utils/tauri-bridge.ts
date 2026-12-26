@@ -175,6 +175,24 @@ export function setupTauriBridge() {
                 return []
             }
         },
+        getHotspotStatus: async () => {
+            return await invoke('hotspot_get_status')
+        },
+        listHotspotAdapters: async () => {
+            return await invoke('hotspot_list_adapters')
+        },
+        checkHotspotPrerequisites: async () => {
+            return await invoke('hotspot_check_prerequisites')
+        },
+        startHotspot: async (config) => {
+            return await invoke('hotspot_start', { config })
+        },
+        stopHotspot: async () => {
+            return await invoke('hotspot_stop')
+        },
+        onHotspotStatusChanged: (callback) => {
+            return subscription('hotspot:statusChanged', callback)
+        },
         getUsageHistory: async () => {
             return await invoke('usage_get_history')
         },

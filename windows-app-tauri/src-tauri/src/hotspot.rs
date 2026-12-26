@@ -1,0 +1,1662 @@
+use std::collections::HashSet;
+use std::ffi::CStr;
+use std::net::Ipv4Addr;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::state::VpnLog;
+
+/// Candidate VPN tunnel adapter friendly names managed by Secure VPN, in priority order.
+pub const VPN_UPLINK_ADAPTERS: &[&str] = &["SecureVPN-SB", "SecureVPN", "SecureVPN-IKEv2"];
+
+const START_TIMEOUT: Duration = Duration::from_secs(20);
+const STOP_TIMEOUT: Duration = Duration::from_secs(8);
+const STATUS_POLL: Duration = Duration::from_secs(2);
+const UPLINK_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
+const TRANSITION_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HotspotLifecycleState {
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotspotStartConfig {
+    pub ssid: String,
+    pub password: String,
+    /// `"auto"`, `"2.4"`, or `"5"`.
+    #[serde(default = "default_band")]
+    pub band: String,
+    /// Optional Wi-Fi adapter GUID (`{xxxxxxxx-...}` or `xxxxxxxx-...`). Empty means Windows Auto.
+    #[serde(default, rename = "adapterId")]
+    pub adapter_id: Option<String>,
+}
+
+fn default_band() -> String {
+    "auto".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotspotAdapter {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotspotClient {
+    pub mac: String,
+    pub hosts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotspotStatus {
+    pub state: HotspotLifecycleState,
+    pub ssid: String,
+    pub band: String,
+    /// `"lan-to-wifi"`, `"wifi-repeater"`, `"wifi-idle"`, or `"no-wifi"`.
+    #[serde(rename = "sharingMode")]
+    pub sharing_mode: String,
+    #[serde(rename = "internetAdapter")]
+    pub internet_adapter: Option<String>,
+    #[serde(rename = "uplinkAdapter")]
+    pub uplink_adapter: Option<String>,
+    #[serde(rename = "apAdapter")]
+    pub ap_adapter: Option<String>,
+    pub gateway: Option<String>,
+    pub clients: u32,
+    #[serde(rename = "maxClients")]
+    pub max_clients: u32,
+    pub devices: Vec<HotspotClient>,
+    pub message: Option<String>,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: u64,
+}
+
+impl Default for HotspotStatus {
+    fn default() -> Self {
+        Self {
+            state: HotspotLifecycleState::Stopped,
+            ssid: String::new(),
+            band: "auto".to_string(),
+            sharing_mode: "wifi-idle".to_string(),
+            internet_adapter: None,
+            uplink_adapter: None,
+            ap_adapter: None,
+            gateway: None,
+            clients: 0,
+            max_clients: 8,
+            devices: Vec::new(),
+            message: None,
+            updated_at: now_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HotspotPrerequisites {
+    pub supported: bool,
+    #[serde(rename = "hasWifiAdapter")]
+    pub has_wifi_adapter: bool,
+    #[serde(rename = "wifiAdapters")]
+    pub wifi_adapters: Vec<HotspotAdapter>,
+    /// `"lan-to-wifi"` (Ethernet + Wi-Fi), `"wifi-repeater"` (Wi-Fi only, no LAN cable), `"wifi-idle"`, or `"no-wifi"`.
+    #[serde(rename = "sharingMode")]
+    pub sharing_mode: String,
+    #[serde(rename = "internetAdapter")]
+    pub internet_adapter: Option<String>,
+    #[serde(rename = "uplinkAdapter")]
+    pub uplink_adapter: Option<String>,
+    #[serde(rename = "uplinkReady")]
+    pub uplink_ready: bool,
+    #[serde(rename = "tetheringCapability")]
+    pub tethering_capability: String,
+    #[serde(rename = "externalHotspotActive")]
+    pub external_hotspot_active: bool,
+    #[serde(rename = "serviceAvailable")]
+    pub service_available: bool,
+    pub note: Option<String>,
+}
+
+fn now_ms() -> u64 {
+    chrono::Utc::now().timestamp_millis() as u64
+}
+
+pub fn validate_start_config(config: &HotspotStartConfig) -> Result<(), String> {
+    let ssid = config.ssid.trim();
+    if ssid.is_empty() {
+        return Err("Hotspot Wi-Fi name (SSID) cannot be empty.".into());
+    }
+    if ssid.len() > 32 {
+        return Err("Hotspot Wi-Fi name (SSID) must be 32 bytes or fewer.".into());
+    }
+    if config.password.len() < 8 || config.password.len() > 63 {
+        return Err("Hotspot password must be between 8 and 63 characters (WPA2/WPA3 requirement).".into());
+    }
+    let band = config.band.trim().to_ascii_lowercase();
+    if !matches!(band.as_str(), "auto" | "2.4" | "5") {
+        return Err(format!("Unsupported Wi-Fi band '{}'. Use auto, 2.4, or 5.", config.band));
+    }
+    Ok(())
+}
+
+/// Shared Tauri-managed controller for the VPN Wi-Fi Hotspot worker.
+pub struct HotspotManager {
+    inner: Mutex<HotspotInner>,
+}
+
+struct HotspotInner {
+    worker: Option<Worker>,
+    status: HotspotStatus,
+    last_config: Option<HotspotStartConfig>,
+    /// True when the hotspot was actively running before an internal reconnect / server switch
+    /// so the app can re-bind it once the fresh VPN TUN adapter comes back up.
+    was_active_before_reconnect: bool,
+}
+
+impl Default for HotspotManager {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(HotspotInner {
+                worker: None,
+                status: HotspotStatus::default(),
+                last_config: None,
+                was_active_before_reconnect: false,
+            }),
+        }
+    }
+}
+
+impl HotspotManager {
+    pub fn current_status(&self) -> HotspotStatus {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.worker.as_ref().is_some_and(Worker::is_finished) {
+            if let Some(worker) = guard.worker.take() {
+                worker.join();
+            }
+            if guard.status.state == HotspotLifecycleState::Running
+                || guard.status.state == HotspotLifecycleState::Starting
+            {
+                guard.status.state = HotspotLifecycleState::Stopped;
+                guard.status.clients = 0;
+                guard.status.devices.clear();
+                guard.status.updated_at = now_ms();
+            }
+        }
+        guard.status.clone()
+    }
+
+    pub fn is_active(&self) -> bool {
+        let st = self.current_status();
+        matches!(st.state, HotspotLifecycleState::Running | HotspotLifecycleState::Starting)
+    }
+
+    pub fn mark_reconnect_intent(&self) -> Option<HotspotStartConfig> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.worker.is_some()
+            && matches!(guard.status.state, HotspotLifecycleState::Running | HotspotLifecycleState::Starting)
+        {
+            guard.was_active_before_reconnect = true;
+            return guard.last_config.clone();
+        }
+        None
+    }
+
+    pub fn take_reconnect_config(&self) -> Option<HotspotStartConfig> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.was_active_before_reconnect {
+            guard.was_active_before_reconnect = false;
+            return guard.last_config.clone();
+        }
+        None
+    }
+
+    pub fn clear_reconnect_intent(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.was_active_before_reconnect = false;
+    }
+
+    pub fn start(&self, app: &AppHandle, config: HotspotStartConfig) -> Result<HotspotStatus, String> {
+        validate_start_config(&config)?;
+
+        // Stop any existing worker cleanly before starting a fresh session.
+        let _ = self.stop_internal(app, false, None);
+
+        let sanitized = HotspotStartConfig {
+            ssid: config.ssid.trim().to_string(),
+            password: config.password.clone(),
+            band: config.band.trim().to_ascii_lowercase(),
+            adapter_id: config
+                .adapter_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+        };
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.last_config = Some(sanitized.clone());
+            guard.was_active_before_reconnect = false;
+            guard.status = HotspotStatus {
+                state: HotspotLifecycleState::Starting,
+                ssid: sanitized.ssid.clone(),
+                band: sanitized.band.clone(),
+                message: Some("Starting Wi-Fi VPN Hotspot...".into()),
+                updated_at: now_ms(),
+                ..HotspotStatus::default()
+            };
+            let _ = app.emit("hotspot:statusChanged", guard.status.clone());
+        }
+
+        let app_for_pub = app.clone();
+        let manager_handle = app.clone();
+        let publisher: Publisher = Arc::new(move |next_status: HotspotStatus| {
+            if let Some(mgr) = manager_handle.try_state::<HotspotManager>() {
+                let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.status = next_status.clone();
+            }
+            let _ = app_for_pub.emit("hotspot:statusChanged", next_status);
+        });
+
+        let app_for_log = app.clone();
+        let logger: Logger = Arc::new(move |level: &str, msg: String| {
+            let _ = app_for_log.emit(
+                "vpn:log",
+                VpnLog {
+                    level: level.to_string(),
+                    message: format!("[Hotspot] {msg}"),
+                    timestamp: now_ms(),
+                },
+            );
+        });
+
+        match platform::start_worker(sanitized.clone(), publisher, logger) {
+            Ok((worker, status)) => {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard.worker = Some(worker);
+                guard.status = status.clone();
+                let _ = app.emit("hotspot:statusChanged", status.clone());
+                let _ = app.emit(
+                    "vpn:log",
+                    VpnLog {
+                        level: "info".into(),
+                        message: format!(
+                            "[Hotspot] Active: SSID '{}' ({}) sharing VPN uplink '{}' (Gateway: {})",
+                            status.ssid,
+                            band_display(&status.band),
+                            status.uplink_adapter.as_deref().unwrap_or("VPN"),
+                            status.gateway.as_deref().unwrap_or("192.168.137.1"),
+                        ),
+                        timestamp: now_ms(),
+                    },
+                );
+                Ok(status)
+            }
+            Err(err) => {
+                let failed = HotspotStatus {
+                    state: HotspotLifecycleState::Failed,
+                    ssid: sanitized.ssid,
+                    band: sanitized.band,
+                    message: Some(err.clone()),
+                    updated_at: now_ms(),
+                    ..HotspotStatus::default()
+                };
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.worker = None;
+                    guard.status = failed.clone();
+                }
+                let _ = app.emit("hotspot:statusChanged", failed);
+                let _ = app.emit(
+                    "vpn:log",
+                    VpnLog {
+                        level: "warning".into(),
+                        message: format!("[Hotspot] Start failed: {err}"),
+                        timestamp: now_ms(),
+                    },
+                );
+                Err(err)
+            }
+        }
+    }
+
+    pub fn stop_sync(&self, app: &AppHandle, reason: Option<&str>) -> Result<HotspotStatus, String> {
+        self.stop_internal(app, true, reason)
+    }
+
+    fn stop_internal(
+        &self,
+        app: &AppHandle,
+        emit_event: bool,
+        reason: Option<&str>,
+    ) -> Result<HotspotStatus, String> {
+        let (worker, prev_ssid, prev_band) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let w = guard.worker.take();
+            let ssid = guard.status.ssid.clone();
+            let band = guard.status.band.clone();
+            if w.is_some() && emit_event {
+                guard.status.state = HotspotLifecycleState::Stopping;
+                guard.status.updated_at = now_ms();
+                let _ = app.emit("hotspot:statusChanged", guard.status.clone());
+            }
+            (w, ssid, band)
+        };
+
+        let stop_res = if let Some(w) = worker {
+            w.stop()
+        } else {
+            Ok(())
+        };
+
+        let stopped = HotspotStatus {
+            state: HotspotLifecycleState::Stopped,
+            ssid: prev_ssid,
+            band: prev_band,
+            message: reason.map(String::from),
+            updated_at: now_ms(),
+            ..HotspotStatus::default()
+        };
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.status = stopped.clone();
+        }
+
+        if emit_event {
+            let _ = app.emit("hotspot:statusChanged", stopped.clone());
+            if let Some(msg) = reason {
+                let _ = app.emit(
+                    "vpn:log",
+                    VpnLog {
+                        level: "info".into(),
+                        message: format!("[Hotspot] Stopped: {msg}"),
+                        timestamp: now_ms(),
+                    },
+                );
+            }
+        }
+
+        match stop_res {
+            Ok(()) => Ok(stopped),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+fn band_display(band: &str) -> &'static str {
+    match band {
+        "2.4" => "2.4 GHz",
+        "5" => "5 GHz",
+        _ => "Auto",
+    }
+}
+
+type Publisher = Arc<dyn Fn(HotspotStatus) + Send + Sync>;
+type Logger = Arc<dyn Fn(&str, String) + Send + Sync>;
+
+enum WorkerCommand {
+    Stop(Sender<Result<(), String>>),
+}
+
+struct Worker {
+    commands: Sender<WorkerCommand>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn is_finished(&self) -> bool {
+        self.join.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    fn join(mut self) {
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+
+    fn stop(mut self) -> Result<(), String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let delivered = self.commands.send(WorkerCommand::Stop(reply_tx)).is_ok();
+        let result = if delivered {
+            match reply_rx.recv_timeout(STOP_TIMEOUT) {
+                Ok(r) => r,
+                Err(RecvTimeoutError::Timeout) => Err("Hotspot stop timed out".into()),
+                Err(RecvTimeoutError::Disconnected) => Ok(()),
+            }
+        } else {
+            Ok(())
+        };
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+        result
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let (reply_tx, _) = mpsc::channel();
+        let _ = self.commands.send(WorkerCommand::Stop(reply_tx));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tauri commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn hotspot_get_status(manager: State<'_, HotspotManager>) -> Result<HotspotStatus, String> {
+    Ok(manager.current_status())
+}
+
+#[tauri::command]
+pub async fn hotspot_list_adapters() -> Result<Vec<HotspotAdapter>, String> {
+    tokio::task::spawn_blocking(platform::list_wifi_adapters)
+        .await
+        .map_err(|e| format!("Failed to enumerate Wi-Fi adapters: {e}"))?
+}
+
+#[tauri::command]
+pub async fn hotspot_check_prerequisites() -> Result<HotspotPrerequisites, String> {
+    tokio::task::spawn_blocking(platform::check_prerequisites)
+        .await
+        .map_err(|e| format!("Failed to check hotspot prerequisites: {e}"))
+}
+
+#[tauri::command]
+pub async fn hotspot_start(
+    app: AppHandle,
+    manager: State<'_, HotspotManager>,
+    config: HotspotStartConfig,
+) -> Result<HotspotStatus, String> {
+    // Run WinRT start on a blocking thread so the Tauri IPC thread never stalls.
+    let app_clone = app.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let mgr = app_clone.state::<HotspotManager>();
+        mgr.start(&app_clone, config)
+    })
+    .await
+    .map_err(|e| format!("Hotspot start task failed: {e}"))?;
+    let _ = manager;
+    res
+}
+
+#[tauri::command]
+pub async fn hotspot_stop(
+    app: AppHandle,
+    manager: State<'_, HotspotManager>,
+) -> Result<HotspotStatus, String> {
+    manager.clear_reconnect_intent();
+    let app_clone = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let mgr = app_clone.state::<HotspotManager>();
+        mgr.stop_sync(&app_clone, Some("Stopped by user"))
+    })
+    .await
+    .map_err(|e| format!("Hotspot stop task failed: {e}"))?
+}
+
+// ---------------------------------------------------------------------------
+// Windows WinRT implementation
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::*;
+    use windows::core::{GUID, HSTRING};
+    use windows::Networking::Connectivity::{ConnectionProfile, NetworkAdapter, NetworkInformation};
+    use windows::Networking::NetworkOperators::{
+        NetworkOperatorTetheringAccessPointConfiguration, NetworkOperatorTetheringManager,
+        TetheringCapability, TetheringOperationStatus, TetheringOperationalState, TetheringWiFiBand,
+    };
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR_IN};
+
+    const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
+    const IF_TYPE_IEEE80211: u32 = 71;
+    const IF_OPER_STATUS_UP: i32 = 1;
+    const IF_OPER_STATUS_NOT_PRESENT: i32 = 6;
+    const ICS_SUBNET_PREFIX: [u8; 3] = [192, 168, 137];
+
+    struct WinRtApartment(bool);
+    impl WinRtApartment {
+        fn enter() -> Self {
+            let ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
+            Self(ok)
+        }
+    }
+    impl Drop for WinRtApartment {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { RoUninitialize() };
+            }
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    pub(crate) struct AdapterInfo {
+        pub(crate) if_index: u32,
+        pub(crate) guid: GUID,
+        pub(crate) guid_str: String,
+        pub(crate) friendly_name: String,
+        pub(crate) description: String,
+        pub(crate) if_type: u32,
+        pub(crate) oper_status: i32,
+        pub(crate) ipv4s: Vec<Ipv4Addr>,
+    }
+
+    fn wide_ptr_to_string(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        unsafe {
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+        }
+    }
+
+    pub(crate) fn parse_guid(raw: &str) -> Result<GUID, String> {
+        let cleaned = raw.trim().trim_matches(|c| c == '{' || c == '}');
+        let parts: Vec<&str> = cleaned.split('-').collect();
+        if parts.len() != 5 {
+            return Err(format!("Invalid adapter GUID: '{raw}'"));
+        }
+        let d1 = u32::from_str_radix(parts[0], 16).map_err(|_| format!("Invalid GUID: '{raw}'"))?;
+        let d2 = u16::from_str_radix(parts[1], 16).map_err(|_| format!("Invalid GUID: '{raw}'"))?;
+        let d3 = u16::from_str_radix(parts[2], 16).map_err(|_| format!("Invalid GUID: '{raw}'"))?;
+        let d4_hi = u16::from_str_radix(parts[3], 16).map_err(|_| format!("Invalid GUID: '{raw}'"))?;
+        let d4_lo = u64::from_str_radix(parts[4], 16).map_err(|_| format!("Invalid GUID: '{raw}'"))?;
+        if parts[4].len() != 12 {
+            return Err(format!("Invalid GUID: '{raw}'"));
+        }
+        let mut d4 = [0u8; 8];
+        d4[0] = (d4_hi >> 8) as u8;
+        d4[1] = (d4_hi & 0xFF) as u8;
+        d4[2] = ((d4_lo >> 40) & 0xFF) as u8;
+        d4[3] = ((d4_lo >> 32) & 0xFF) as u8;
+        d4[4] = ((d4_lo >> 24) & 0xFF) as u8;
+        d4[5] = ((d4_lo >> 16) & 0xFF) as u8;
+        d4[6] = ((d4_lo >> 8) & 0xFF) as u8;
+        d4[7] = (d4_lo & 0xFF) as u8;
+        Ok(GUID::from_values(d1, d2, d3, d4))
+    }
+
+    pub(crate) fn format_guid(g: &GUID) -> String {
+        format!(
+            "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            g.data1,
+            g.data2,
+            g.data3,
+            g.data4[0],
+            g.data4[1],
+            g.data4[2],
+            g.data4[3],
+            g.data4[4],
+            g.data4[5],
+            g.data4[6],
+            g.data4[7],
+        )
+    }
+
+    fn enumerate_adapters() -> Vec<AdapterInfo> {
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut size: u32 = 16 * 1024;
+        let mut buf: Vec<u8> = vec![0u8; size as usize];
+
+        for _ in 0..4 {
+            let ret = unsafe {
+                GetAdaptersAddresses(
+                    AF_UNSPEC as u32,
+                    flags,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                    &mut size,
+                )
+            };
+            if ret == ERROR_BUFFER_OVERFLOW {
+                buf.resize(size as usize, 0);
+                continue;
+            }
+            if ret != NO_ERROR {
+                return Vec::new();
+            }
+            break;
+        }
+
+        let mut out = Vec::new();
+        let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !cur.is_null() {
+            let row = unsafe { &*cur };
+            let adapter_name = if row.AdapterName.is_null() {
+                String::new()
+            } else {
+                unsafe { CStr::from_ptr(row.AdapterName as *const i8) }
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            if let Ok(guid) = parse_guid(&adapter_name) {
+                let friendly_name = wide_ptr_to_string(row.FriendlyName);
+                let description = wide_ptr_to_string(row.Description);
+                let mut ipv4s = Vec::new();
+                let mut uni = row.FirstUnicastAddress;
+                while !uni.is_null() {
+                    let u = unsafe { &*uni };
+                    let sa = u.Address.lpSockaddr;
+                    if !sa.is_null() && unsafe { (*sa).sa_family } == AF_INET {
+                        let sin = unsafe { &*(sa as *const SOCKADDR_IN) };
+                        let addr_u32 = u32::from_be(unsafe { sin.sin_addr.S_un.S_addr });
+                        ipv4s.push(Ipv4Addr::from(addr_u32));
+                    }
+                    uni = u.Next;
+                }
+                let if_index = unsafe { row.Anonymous1.Anonymous.IfIndex };
+                out.push(AdapterInfo {
+                    if_index,
+                    guid_str: format_guid(&guid),
+                    guid,
+                    friendly_name,
+                    description,
+                    if_type: row.IfType,
+                    oper_status: row.OperStatus,
+                    ipv4s,
+                });
+            }
+            cur = row.Next;
+        }
+        out
+    }
+
+    fn is_ics_softap_adapter(a: &AdapterInfo) -> bool {
+        let lower_desc = a.description.to_ascii_lowercase();
+        if lower_desc.contains("wi-fi direct") || lower_desc.contains("hosted network") {
+            return true;
+        }
+        a.ipv4s
+            .iter()
+            .any(|ip| ip.octets()[0..3] == ICS_SUBNET_PREFIX)
+    }
+
+    pub fn list_wifi_adapters() -> Result<Vec<HotspotAdapter>, String> {
+        // Pure Win32 GetAdaptersAddresses enumeration — intentionally avoids Windows.Devices.WiFi
+        // (WiFiAdapter::FindAllAdaptersAsync), which triggers Windows 11 24H2 Location prompts.
+        let all = enumerate_adapters();
+        let mut results = Vec::new();
+        let mut seen = HashSet::new();
+
+        for info in &all {
+            if info.if_type != IF_TYPE_IEEE80211 {
+                continue;
+            }
+            if info.oper_status == IF_OPER_STATUS_NOT_PRESENT || is_ics_softap_adapter(info) {
+                continue;
+            }
+            if seen.insert(info.guid_str.clone()) {
+                results.push(HotspotAdapter {
+                    id: info.guid_str.clone(),
+                    name: info.friendly_name.clone(),
+                    description: info.description.clone(),
+                    status: oper_status_label(info.oper_status).into(),
+                });
+            }
+        }
+
+        Ok(results)
+    }
+
+    fn oper_status_label(status: i32) -> &'static str {
+        match status {
+            1 => "Connected",
+            2 => "Ready (Not connected to router)",
+            6 => "Not Present",
+            _ => "Unavailable",
+        }
+    }
+
+    fn find_active_vpn_uplink() -> Option<AdapterInfo> {
+        let all = enumerate_adapters();
+        for &candidate in VPN_UPLINK_ADAPTERS {
+            if let Some(found) = all.iter().find(|a| {
+                a.friendly_name.eq_ignore_ascii_case(candidate) && a.oper_status == IF_OPER_STATUS_UP
+            }) {
+                return Some(found.clone());
+            }
+        }
+        // Fallback: if an adapter matches by name even while still coming up
+        for &candidate in VPN_UPLINK_ADAPTERS {
+            if let Some(found) = all
+                .iter()
+                .find(|a| a.friendly_name.eq_ignore_ascii_case(candidate))
+            {
+                return Some(found.clone());
+            }
+        }
+        None
+    }
+
+    fn find_connection_profile(uplink: &AdapterInfo) -> Result<ConnectionProfile, String> {
+        let profiles = NetworkInformation::GetConnectionProfiles()
+            .map_err(|e| format!("Could not query Windows connection profiles: {e}"))?;
+
+        for profile in &profiles {
+            if let Ok(na) = profile.NetworkAdapter() {
+                if let Ok(gid) = na.NetworkAdapterId() {
+                    if gid == uplink.guid {
+                        return Ok(profile);
+                    }
+                }
+            }
+        }
+
+        for profile in &profiles {
+            if let Ok(name) = profile.ProfileName() {
+                if name.to_string().eq_ignore_ascii_case(&uplink.friendly_name) {
+                    return Ok(profile);
+                }
+            }
+        }
+
+        Err(format!(
+            "Windows has not registered a network profile for '{}' yet. Make sure Secure VPN is connected in VPN (TUN) mode.",
+            uplink.friendly_name
+        ))
+    }
+
+    fn resolve_target_wifi_adapter(target_guid: GUID) -> Result<NetworkAdapter, String> {
+        // Resolve via NetworkInformation::GetConnectionProfiles() without touching
+        // Windows.Devices.WiFi (which requires Location permission on Windows 11 24H2).
+        if let Ok(profiles) = NetworkInformation::GetConnectionProfiles() {
+            for profile in profiles {
+                if let Ok(na) = profile.NetworkAdapter() {
+                    if let Ok(gid) = na.NetworkAdapterId() {
+                        if gid == target_guid {
+                            return Ok(na);
+                        }
+                    }
+                }
+            }
+        }
+        Err("Selected Wi-Fi adapter has no saved Windows network profile yet. Switch Wi-Fi Adapter to 'Auto (Recommended)'.".into())
+    }
+
+    fn capability_label(cap: TetheringCapability) -> (&'static str, Option<&'static str>) {
+        if cap == TetheringCapability::Enabled {
+            ("Enabled", None)
+        } else if cap == TetheringCapability::DisabledByGroupPolicy {
+            (
+                "DisabledByGroupPolicy",
+                Some("Windows Mobile Hotspot is blocked by Group Policy on this PC."),
+            )
+        } else if cap == TetheringCapability::DisabledByHardwareLimitation {
+            (
+                "DisabledByHardwareLimitation",
+                Some("No Wi-Fi adapter supporting Mobile Hotspot was found, or Wi-Fi is disabled in hardware/BIOS."),
+            )
+        } else if cap == TetheringCapability::DisabledByOperator {
+            (
+                "DisabledByOperator",
+                Some("Mobile Hotspot is restricted by the network operator policy."),
+            )
+        } else if cap == TetheringCapability::DisabledBySku {
+            (
+                "DisabledBySku",
+                Some("This Windows edition does not support Mobile Hotspot tethering."),
+            )
+        } else if cap == TetheringCapability::DisabledByRequiredAppNotInstalled {
+            (
+                "DisabledByRequiredAppNotInstalled",
+                Some("A required Windows tethering component is missing."),
+            )
+        } else if cap == TetheringCapability::DisabledDueToUnknownCause {
+            (
+                "DisabledDueToUnknownCause",
+                Some("Windows reported tethering disabled (check that Wi-Fi is turned ON and the 'icssvc' service is not disabled)."),
+            )
+        } else if cap == TetheringCapability::DisabledBySystemCapability {
+            (
+                "DisabledBySystemCapability",
+                Some("Windows denied tethering system capability. Ensure Wi-Fi is turned ON."),
+            )
+        } else {
+            ("Unknown", Some("Windows tethering capability is unavailable."))
+        }
+    }
+
+    fn check_icssvc_not_disabled() -> bool {
+        let mut cmd = std::process::Command::new("sc");
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+        match cmd.args(["qc", "icssvc"]).output() {
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+                !text.contains("DISABLED")
+            }
+            Err(_) => true,
+        }
+    }
+
+    fn has_routable_ipv4(a: &AdapterInfo) -> bool {
+        a.ipv4s
+            .iter()
+            .any(|ip| !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified())
+    }
+
+    fn is_virtual_non_physical_ethernet(a: &AdapterInfo) -> bool {
+        let combined = format!("{} {}", a.friendly_name, a.description).to_ascii_lowercase();
+        combined.contains("virtual")
+            || combined.contains("hyper-v")
+            || combined.contains("vmware")
+            || combined.contains("virtualbox")
+            || combined.contains("wintun")
+            || combined.contains("sing-tun")
+            || combined.contains("openvpn")
+            || combined.contains("wireguard")
+            || combined.contains("anyconnect")
+            || combined.contains("tap-")
+            || combined.contains("vpn")
+            || combined.contains("loopback")
+    }
+
+    /// Detects whether this PC is sharing LAN internet over Wi-Fi (`lan-to-wifi`) or
+    /// operating as a Wi-Fi-only VPN Repeater (`wifi-repeater`, concurrent STA + SoftAP on one Wi-Fi card).
+    /// Returns `(sharing_mode, internet_adapter_name, wifi_sta_if_index)`.
+    pub(crate) fn detect_sharing_mode(all: &[AdapterInfo], has_wifi: bool) -> (String, Option<String>, Option<u32>) {
+        if !has_wifi {
+            return ("no-wifi".to_string(), None, None);
+        }
+
+        if let Some(eth) = all.iter().find(|a| {
+            a.if_type == IF_TYPE_ETHERNET_CSMACD
+                && a.oper_status == IF_OPER_STATUS_UP
+                && !is_virtual_non_physical_ethernet(a)
+                && has_routable_ipv4(a)
+        }) {
+            return ("lan-to-wifi".to_string(), Some(eth.friendly_name.clone()), None);
+        }
+
+        if let Some(wifi_sta) = all.iter().find(|a| {
+            a.if_type == IF_TYPE_IEEE80211
+                && a.oper_status == IF_OPER_STATUS_UP
+                && !is_ics_softap_adapter(a)
+                && has_routable_ipv4(a)
+        }) {
+            return (
+                "wifi-repeater".to_string(),
+                Some(wifi_sta.friendly_name.clone()),
+                Some(wifi_sta.if_index),
+            );
+        }
+
+        ("wifi-idle".to_string(), None, None)
+    }
+
+    /// In Wi-Fi-only Repeater mode (STA + SoftAP on the same Wi-Fi card), ensuring IPv4 forwarding
+    /// stays disabled on the physical Wi-Fi STA interface prevents the known Windows WLAN/TUN
+    /// outbound self-loop while leaving SoftAP (`Wi-Fi 2`) and `SecureVPN-SB` forwarding intact.
+    fn ensure_wifi_sta_forwarding_disabled(if_index: u32) {
+        let mut cmd = std::process::Command::new("netsh");
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+        let _ = cmd
+            .args([
+                "interface",
+                "ipv4",
+                "set",
+                "interface",
+                &if_index.to_string(),
+                "forwarding=disabled",
+            ])
+            .output();
+    }
+
+    pub fn check_prerequisites() -> HotspotPrerequisites {
+        // Pure Win32 diagnostics (GetAdaptersAddresses + sc qc icssvc) so simply opening
+        // the Hotspot screen never touches WinRT Wi-Fi/Connectivity APIs or triggers Windows 11 Location prompts.
+        let all = enumerate_adapters();
+        let wifi_adapters = list_wifi_adapters().unwrap_or_default();
+        let has_wifi_adapter = !wifi_adapters.is_empty();
+        let service_available = check_icssvc_not_disabled();
+        let (sharing_mode, internet_adapter, _) = detect_sharing_mode(&all, has_wifi_adapter);
+
+        // Detect an already-running external Windows Mobile Hotspot via active 192.168.137.x SoftAP adapter.
+        let external_hotspot_active = all.iter().any(|a| {
+            a.oper_status == IF_OPER_STATUS_UP
+                && a.ipv4s.iter().any(|ip| ip.octets()[0..3] == ICS_SUBNET_PREFIX)
+        });
+
+        let uplink = find_active_vpn_uplink();
+        let mut uplink_adapter = None;
+        let mut uplink_ready = false;
+        let mut tethering_capability = "NotConnected".to_string();
+        let mut note: Option<String> = None;
+
+        if !has_wifi_adapter {
+            note = Some("No Wi-Fi adapter detected on this PC. A built-in Wi-Fi card or USB Wi-Fi dongle is required to broadcast a hotspot.".into());
+        } else if !service_available {
+            note = Some("Windows Mobile Hotspot Service (icssvc) is disabled. Set it to Manual in services.msc.".into());
+        } else if let Some(ref up) = uplink {
+            uplink_adapter = Some(up.friendly_name.clone());
+            if up.oper_status == IF_OPER_STATUS_UP {
+                uplink_ready = true;
+                tethering_capability = "Enabled".to_string();
+            } else {
+                tethering_capability = "Connecting".to_string();
+                note = Some(format!("VPN adapter '{}' is still initializing.", up.friendly_name));
+            }
+        } else {
+            note = Some("Connect Secure VPN in VPN (TUN) mode first to share an unfiltered Wi-Fi hotspot.".into());
+        }
+
+        HotspotPrerequisites {
+            supported: true,
+            has_wifi_adapter,
+            wifi_adapters,
+            sharing_mode,
+            internet_adapter,
+            uplink_adapter,
+            uplink_ready,
+            tethering_capability,
+            external_hotspot_active,
+            service_available,
+            note,
+        }
+    }
+
+    pub(crate) fn start_worker(
+        config: HotspotStartConfig,
+        publisher: Publisher,
+        logger: Logger,
+    ) -> Result<(Worker, HotspotStatus), String> {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (started_tx, started_rx) = mpsc::channel();
+        let pub_clone = Arc::clone(&publisher);
+        let log_clone = Arc::clone(&logger);
+
+        let join = std::thread::Builder::new()
+            .name("secure-vpn-hotspot".into())
+            .spawn(move || {
+                let _apt = WinRtApartment::enter();
+                match Session::start(&config, &log_clone) {
+                    Ok(mut session) => {
+                        let initial = session.status();
+                        if started_tx.send(Ok(initial)).is_err() {
+                            let _ = session.cleanup();
+                        } else {
+                            session.run(&cmd_rx, &pub_clone, &log_clone);
+                        }
+                    }
+                    Err(err) => {
+                        let _ = started_tx.send(Err(err));
+                    }
+                }
+            })
+            .map_err(|e| format!("Failed to spawn hotspot worker thread: {e}"))?;
+
+        match started_rx.recv_timeout(START_TIMEOUT) {
+            Ok(Ok(status)) => Ok((
+                Worker {
+                    commands: cmd_tx,
+                    join: Some(join),
+                },
+                status,
+            )),
+            Ok(Err(err)) => {
+                let _ = join.join();
+                Err(err)
+            }
+            Err(_) => {
+                let (reply_tx, _) = mpsc::channel();
+                let _ = cmd_tx.send(WorkerCommand::Stop(reply_tx));
+                Err("Starting Wi-Fi VPN Hotspot timed out. Ensure Wi-Fi is turned ON and retry.".into())
+            }
+        }
+    }
+
+    struct Session {
+        manager: NetworkOperatorTetheringManager,
+        original: NetworkOperatorTetheringAccessPointConfiguration,
+        restore_no_connections_timeout: bool,
+        config: HotspotStartConfig,
+        uplink_name: String,
+        sharing_mode: String,
+        internet_adapter: Option<String>,
+        wifi_sta_if_index: Option<u32>,
+        configured_band: String,
+        ap_baseline: HashSet<GUID>,
+        ap_adapter: Option<String>,
+        gateway: Option<String>,
+        clients: u32,
+        max_clients: u32,
+        devices: Vec<HotspotClient>,
+        cleanup_done: bool,
+    }
+
+    fn clone_ap_config(
+        src: &NetworkOperatorTetheringAccessPointConfiguration,
+    ) -> Result<NetworkOperatorTetheringAccessPointConfiguration, String> {
+        let copy = NetworkOperatorTetheringAccessPointConfiguration::new()
+            .map_err(|e| format!("Failed to allocate AP configuration backup: {e}"))?;
+        if let Ok(ssid) = src.Ssid() {
+            if !ssid.is_empty() {
+                let _ = copy.SetSsid(&ssid);
+            }
+        }
+        if let Ok(pass) = src.Passphrase() {
+            if pass.len() >= 8 {
+                let _ = copy.SetPassphrase(&pass);
+            }
+        }
+        if let Ok(band) = src.Band() {
+            let _ = copy.SetBand(band);
+        }
+        Ok(copy)
+    }
+
+    fn ipv4_adapter_baseline() -> HashSet<GUID> {
+        enumerate_adapters()
+            .into_iter()
+            .filter(|a| !a.ipv4s.is_empty())
+            .map(|a| a.guid)
+            .collect()
+    }
+
+    fn wait_for_vpn_uplink_and_profile() -> Result<(AdapterInfo, ConnectionProfile), String> {
+        let deadline = Instant::now() + UPLINK_WAIT_TIMEOUT;
+        let mut last_err = "Connect Secure VPN in VPN (TUN) mode before starting Wi-Fi Hotspot.".to_string();
+
+        loop {
+            if let Some(uplink) = find_active_vpn_uplink() {
+                match find_connection_profile(&uplink) {
+                    Ok(profile) => return Ok((uplink, profile)),
+                    Err(e) => last_err = e,
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(last_err);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    fn stop_tethering_and_wait(manager: &NetworkOperatorTetheringManager) -> Result<(), String> {
+        let state = manager
+            .TetheringOperationalState()
+            .map_err(|e| format!("Failed to read Windows hotspot state: {e}"))?;
+        if state == TetheringOperationalState::Off {
+            return Ok(());
+        }
+        if let Ok(op) = manager.StopTetheringAsync() {
+            let _ = op.get();
+        }
+        let deadline = Instant::now() + TRANSITION_WAIT_TIMEOUT;
+        loop {
+            match manager.TetheringOperationalState() {
+                Ok(TetheringOperationalState::Off) => return Ok(()),
+                Ok(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(250)),
+                Ok(other) => {
+                    return Err(format!("Windows hotspot did not turn off in time (state: {other:?})"));
+                }
+                Err(e) => return Err(format!("Failed while waiting for hotspot stop: {e}")),
+            }
+        }
+    }
+
+    impl Session {
+        fn start(config: &HotspotStartConfig, logger: &Logger) -> Result<Self, String> {
+            if !check_icssvc_not_disabled() {
+                return Err("Windows Mobile Hotspot Service (icssvc) is disabled. Enable it in Windows Services (services.msc) and retry.".into());
+            }
+
+            let (uplink, profile) = wait_for_vpn_uplink_and_profile()?;
+            let capability = NetworkOperatorTetheringManager::GetTetheringCapabilityFromConnectionProfile(&profile)
+                .map_err(|e| format!("Failed to query Windows tethering capability: {e}"))?;
+            if capability != TetheringCapability::Enabled {
+                let (label, msg) = capability_label(capability);
+                return Err(msg
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("Windows tethering is unavailable ({label}).")));
+            }
+
+            let target_adapter = match config.adapter_id.as_deref() {
+                Some(id) if !id.is_empty() => {
+                    let guid = parse_guid(id)?;
+                    Some(resolve_target_wifi_adapter(guid)?)
+                }
+                _ => None,
+            };
+
+            let manager = match target_adapter {
+                Some(adapter) => NetworkOperatorTetheringManager::CreateFromConnectionProfileWithTargetAdapter(
+                    &profile,
+                    &adapter,
+                )
+                .map_err(|e| format!("Windows rejected the selected Wi-Fi adapter for hotspot: {e}"))?,
+                None => NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile)
+                    .map_err(|e| format!("Failed to initialize Windows Mobile Hotspot on '{}': {e}", uplink.friendly_name))?,
+            };
+
+            // If Windows already had an active Mobile Hotspot (e.g. manually started on Ethernet),
+            // cleanly stop it first so we re-bind ICS uplink directly to our VPN TUN profile!
+            let current_state = manager
+                .TetheringOperationalState()
+                .map_err(|e| format!("Failed to check Windows hotspot state: {e}"))?;
+            if current_state != TetheringOperationalState::Off {
+                logger(
+                    "info",
+                    "Detected an existing Windows Mobile Hotspot; restarting it on the VPN tunnel uplink...".into(),
+                );
+                stop_tethering_and_wait(&manager)?;
+                std::thread::sleep(Duration::from_millis(650));
+            }
+
+            let original_raw = manager
+                .GetCurrentAccessPointConfiguration()
+                .map_err(|e| format!("Failed to read existing Windows hotspot config: {e}"))?;
+            let original = clone_ap_config(&original_raw)?;
+
+            let restore_no_connections_timeout =
+                NetworkOperatorTetheringManager::IsNoConnectionsTimeoutEnabled().unwrap_or(false);
+            let _ = NetworkOperatorTetheringManager::DisableNoConnectionsTimeout();
+
+            let all_now = enumerate_adapters();
+            let has_wifi = !list_wifi_adapters().unwrap_or_default().is_empty();
+            let (sharing_mode, internet_adapter, wifi_sta_if_index) = detect_sharing_mode(&all_now, has_wifi);
+
+            let max_clients = manager.MaxClientCount().unwrap_or(8);
+
+            let mut session = Self {
+                manager,
+                original,
+                restore_no_connections_timeout,
+                config: config.clone(),
+                uplink_name: uplink.friendly_name,
+                sharing_mode,
+                internet_adapter,
+                wifi_sta_if_index,
+                configured_band: "auto".to_string(),
+                ap_baseline: ipv4_adapter_baseline(),
+                ap_adapter: None,
+                gateway: None,
+                clients: 0,
+                max_clients,
+                devices: Vec::new(),
+                cleanup_done: false,
+            };
+
+            match session.start_inner(logger) {
+                Ok(()) => Ok(session),
+                Err(err) => {
+                    let _ = session.cleanup();
+                    Err(err)
+                }
+            }
+        }
+
+        fn apply_auto_ap_config(&mut self) -> Result<(), String> {
+            let ap = NetworkOperatorTetheringAccessPointConfiguration::new()
+                .map_err(|e| format!("Failed to create AP configuration: {e}"))?;
+            ap.SetSsid(&HSTRING::from(self.config.ssid.as_str()))
+                .map_err(|e| format!("Invalid hotspot SSID: {e}"))?;
+            ap.SetPassphrase(&HSTRING::from(self.config.password.as_str()))
+                .map_err(|e| format!("Invalid hotspot password: {e}"))?;
+            // Always use Auto band: avoids Intel LAR 5 GHz regulatory rejections on Ethernet PCs
+            // and automatically matches the active Wi-Fi router's channel in Wi-Fi-only Repeater mode.
+            let _ = ap.SetBand(TetheringWiFiBand::Auto);
+            self.configured_band = "auto".to_string();
+
+            self.manager
+                .ConfigureAccessPointAsync(&ap)
+                .map_err(|e| format!("Failed to apply hotspot SSID/password: {e}"))?
+                .get()
+                .map_err(|e| format!("Windows rejected hotspot SSID/password configuration: {e}"))?;
+            Ok(())
+        }
+
+        fn start_inner(&mut self, logger: &Logger) -> Result<(), String> {
+            self.apply_auto_ap_config()?;
+
+            if self.sharing_mode == "wifi-repeater" {
+                logger(
+                    "info",
+                    format!(
+                        "Wi-Fi-only mode detected (internet via '{}'): starting concurrent Wi-Fi VPN Repeater...",
+                        self.internet_adapter.as_deref().unwrap_or("Wi-Fi")
+                    ),
+                );
+            }
+
+            let mut status = self.invoke_start_tethering()?;
+
+            // Retry once after a brief settle if the radio was transitioning or syncing STA+AP channels.
+            if matches!(
+                status,
+                TetheringOperationStatus::OperationInProgress
+                    | TetheringOperationStatus::BandInterference
+                    | TetheringOperationStatus::WiFiDeviceOff
+            ) {
+                logger(
+                    "info",
+                    format!("Wi-Fi driver returned {status:?}; retrying hotspot start cleanly in 1.2s..."),
+                );
+                std::thread::sleep(Duration::from_millis(1200));
+                let _ = self.apply_auto_ap_config();
+                status = self.invoke_start_tethering()?;
+            }
+
+            if status != TetheringOperationStatus::Success {
+                return Err(friendly_start_error(status, &self.sharing_mode));
+            }
+
+            self.await_ready()?;
+            if self.sharing_mode == "wifi-repeater" {
+                if let Some(sta_idx) = self.wifi_sta_if_index {
+                    ensure_wifi_sta_forwarding_disabled(sta_idx);
+                    logger(
+                        "info",
+                        format!("Wi-Fi Repeater anti-loopback guard applied on STA interface #{sta_idx}."),
+                    );
+                }
+            }
+            self.refresh_clients();
+            Ok(())
+        }
+
+        fn invoke_start_tethering(&self) -> Result<TetheringOperationStatus, String> {
+            let result = self
+                .manager
+                .StartTetheringAsync()
+                .map_err(|e| format!("Windows rejected Mobile Hotspot start request: {e}"))?
+                .get()
+                .map_err(|e| format!("Windows Mobile Hotspot failed to start: {e}"))?;
+            result
+                .Status()
+                .map_err(|e| format!("Could not read hotspot start status: {e}"))
+        }
+
+        fn await_ready(&mut self) -> Result<(), String> {
+            let deadline = Instant::now() + TRANSITION_WAIT_TIMEOUT;
+            loop {
+                let op = self
+                    .manager
+                    .TetheringOperationalState()
+                    .map_err(|e| format!("Failed to verify hotspot state: {e}"))?;
+                if op == TetheringOperationalState::On {
+                    self.detect_ap_adapter_and_gateway();
+                    if self.gateway.is_some() || Instant::now() >= deadline {
+                        if self.gateway.is_none() {
+                            self.gateway = Some("192.168.137.1".to_string());
+                        }
+                        return Ok(());
+                    }
+                } else if Instant::now() >= deadline {
+                    return Err(format!("Hotspot did not reach On state (state: {op:?})."));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+
+        fn detect_ap_adapter_and_gateway(&mut self) {
+            let all = enumerate_adapters();
+            // 1. Prefer any newly-appeared 192.168.137.x adapter (not in baseline)
+            let picked = all
+                .iter()
+                .find(|a| {
+                    a.oper_status == IF_OPER_STATUS_UP
+                        && !self.ap_baseline.contains(&a.guid)
+                        && a.ipv4s.iter().any(|ip| ip.octets()[0..3] == ICS_SUBNET_PREFIX)
+                })
+                // 2. Or any active 192.168.137.x adapter
+                .or_else(|| {
+                    all.iter().find(|a| {
+                        a.oper_status == IF_OPER_STATUS_UP
+                            && a.ipv4s.iter().any(|ip| ip.octets()[0..3] == ICS_SUBNET_PREFIX)
+                    })
+                });
+
+            if let Some(ap) = picked {
+                self.ap_adapter = Some(ap.friendly_name.clone());
+                if let Some(ip) = ap
+                    .ipv4s
+                    .iter()
+                    .find(|ip| ip.octets()[0..3] == ICS_SUBNET_PREFIX)
+                {
+                    self.gateway = Some(ip.to_string());
+                }
+            }
+        }
+
+        fn refresh_clients(&mut self) {
+            self.clients = self.manager.ClientCount().unwrap_or(0);
+            let mut list = Vec::new();
+            if let Ok(clients) = self.manager.GetTetheringClients() {
+                for client in clients {
+                    let mac = client
+                        .MacAddress()
+                        .map(|m| m.to_string())
+                        .unwrap_or_default();
+                    let mut hosts = Vec::new();
+                    if let Ok(names) = client.HostNames() {
+                        for host in names {
+                            if let Ok(display) = host.DisplayName() {
+                                let s = display.to_string();
+                                if !s.is_empty() && !hosts.contains(&s) {
+                                    hosts.push(s);
+                                }
+                            }
+                        }
+                    }
+                    list.push(HotspotClient { mac, hosts });
+                }
+            }
+            self.devices = list;
+        }
+
+        fn status(&self) -> HotspotStatus {
+            HotspotStatus {
+                state: HotspotLifecycleState::Running,
+                ssid: self.config.ssid.clone(),
+                band: self.configured_band.clone(),
+                sharing_mode: self.sharing_mode.clone(),
+                internet_adapter: self.internet_adapter.clone(),
+                uplink_adapter: Some(self.uplink_name.clone()),
+                ap_adapter: self.ap_adapter.clone(),
+                gateway: self.gateway.clone(),
+                clients: self.clients,
+                max_clients: self.max_clients,
+                devices: self.devices.clone(),
+                message: None,
+                updated_at: now_ms(),
+            }
+        }
+
+        fn uplink_still_up(&self) -> bool {
+            enumerate_adapters().into_iter().any(|a| {
+                a.friendly_name.eq_ignore_ascii_case(&self.uplink_name)
+                    && a.oper_status == IF_OPER_STATUS_UP
+            })
+        }
+
+        fn run(&mut self, commands: &Receiver<WorkerCommand>, publisher: &Publisher, logger: &Logger) {
+            let mut last_clients = self.clients;
+            let mut last_devices = self.devices.clone();
+            let mut last_gateway = self.gateway.clone();
+
+            loop {
+                match commands.recv_timeout(STATUS_POLL) {
+                    Ok(WorkerCommand::Stop(reply)) => {
+                        let res = self.cleanup();
+                        let _ = reply.send(res);
+                        return;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => {
+                        let _ = self.cleanup();
+                        return;
+                    }
+                }
+
+                // Zero-leak guard: if the VPN TUN adapter disappeared, immediately close hotspot!
+                if !self.uplink_still_up() {
+                    logger(
+                        "warning",
+                        format!(
+                            "VPN tunnel '{}' disconnected — stopping Wi-Fi Hotspot immediately to prevent unfiltered traffic leak.",
+                            self.uplink_name
+                        ),
+                    );
+                    let _ = self.cleanup();
+                    publisher(HotspotStatus {
+                        state: HotspotLifecycleState::Stopped,
+                        ssid: self.config.ssid.clone(),
+                        band: self.configured_band.clone(),
+                        message: Some("VPN tunnel closed — hotspot stopped automatically to prevent leaks.".into()),
+                        updated_at: now_ms(),
+                        ..HotspotStatus::default()
+                    });
+                    return;
+                }
+
+                match self.manager.TetheringOperationalState() {
+                    Ok(TetheringOperationalState::On) => {
+                        if self.ap_adapter.is_none() || self.gateway.is_none() {
+                            self.detect_ap_adapter_and_gateway();
+                        }
+                        self.refresh_clients();
+                        if self.clients != last_clients
+                            || self.devices != last_devices
+                            || self.gateway != last_gateway
+                        {
+                            last_clients = self.clients;
+                            last_devices = self.devices.clone();
+                            last_gateway = self.gateway.clone();
+                            publisher(self.status());
+                        }
+                    }
+                    Ok(other) => {
+                        logger(
+                            "warning",
+                            format!("Windows turned off the Mobile Hotspot (state: {other:?})."),
+                        );
+                        let _ = self.cleanup();
+                        publisher(HotspotStatus {
+                            state: HotspotLifecycleState::Stopped,
+                            ssid: self.config.ssid.clone(),
+                            band: self.configured_band.clone(),
+                            message: Some("Windows turned off the Mobile Hotspot.".into()),
+                            updated_at: now_ms(),
+                            ..HotspotStatus::default()
+                        });
+                        return;
+                    }
+                    Err(e) => {
+                        let _ = self.cleanup();
+                        publisher(HotspotStatus {
+                            state: HotspotLifecycleState::Failed,
+                            ssid: self.config.ssid.clone(),
+                            band: self.configured_band.clone(),
+                            message: Some(format!("Lost hotspot status from Windows: {e}")),
+                            updated_at: now_ms(),
+                            ..HotspotStatus::default()
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+
+        fn cleanup(&mut self) -> Result<(), String> {
+            if self.cleanup_done {
+                return Ok(());
+            }
+            self.cleanup_done = true;
+
+            let mut errs = Vec::new();
+            if let Err(e) = stop_tethering_and_wait(&self.manager) {
+                errs.push(e);
+            }
+            // Restore the user's previous Windows Mobile Hotspot SSID/password/band.
+            if let Ok(op) = self.manager.ConfigureAccessPointAsync(&self.original) {
+                let _ = op.get();
+            }
+            if self.restore_no_connections_timeout {
+                let _ = NetworkOperatorTetheringManager::EnableNoConnectionsTimeout();
+            }
+            if errs.is_empty() {
+                Ok(())
+            } else {
+                Err(errs.join("; "))
+            }
+        }
+    }
+
+    fn friendly_start_error(status: TetheringOperationStatus, sharing_mode: &str) -> String {
+        if status == TetheringOperationStatus::WiFiDeviceOff {
+            "Wi-Fi radio is turned OFF. Turn Wi-Fi ON in Windows Quick Settings and retry.".into()
+        } else if status == TetheringOperationStatus::EntitlementCheckTimeout
+            || status == TetheringOperationStatus::EntitlementCheckFailure
+        {
+            "Windows Mobile Hotspot entitlement check failed.".into()
+        } else if status == TetheringOperationStatus::OperationInProgress {
+            "Windows Mobile Hotspot is busy transitioning. Wait 2 seconds and try again.".into()
+        } else if status == TetheringOperationStatus::BluetoothDeviceOff {
+            "Bluetooth device is off.".into()
+        } else if status == TetheringOperationStatus::NetworkLimitedConnectivity {
+            "VPN tunnel has limited connectivity; wait a moment after connecting VPN and retry.".into()
+        } else if status == TetheringOperationStatus::BandInterference
+            || status == TetheringOperationStatus::RadioRestriction
+        {
+            if sharing_mode == "wifi-repeater" {
+                "This Wi-Fi adapter/driver rejected concurrent Wi-Fi + Hotspot mode on the same radio. Try using an Ethernet cable or a secondary USB Wi-Fi adapter.".into()
+            } else {
+                "Wi-Fi adapter rejected hotspot broadcast due to radio restriction. Retry or restart the Wi-Fi adapter.".into()
+            }
+        } else {
+            format!("Windows could not start Mobile Hotspot ({status:?}). Make sure Wi-Fi is turned ON.")
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod platform {
+    use super::*;
+
+    pub fn list_wifi_adapters() -> Result<Vec<HotspotAdapter>, String> {
+        Ok(Vec::new())
+    }
+
+    pub fn check_prerequisites() -> HotspotPrerequisites {
+        HotspotPrerequisites {
+            supported: false,
+            has_wifi_adapter: false,
+            wifi_adapters: Vec::new(),
+            sharing_mode: "no-wifi".into(),
+            internet_adapter: None,
+            uplink_adapter: None,
+            uplink_ready: false,
+            tethering_capability: "Unsupported".into(),
+            external_hotspot_active: false,
+            service_available: false,
+            note: Some("Wi-Fi VPN Hotspot is only available on Windows 10/11.".into()),
+        }
+    }
+
+    pub(crate) fn start_worker(
+        _config: HotspotStartConfig,
+        _publisher: Publisher,
+        _logger: Logger,
+    ) -> Result<(Worker, HotspotStatus), String> {
+        Err("Wi-Fi VPN Hotspot is only supported on Windows 10/11.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_hotspot_ssid_and_password_constraints() {
+        let ok = HotspotStartConfig {
+            ssid: "SecureVPN-WiFi".into(),
+            password: "password123".into(),
+            band: "auto".into(),
+            adapter_id: None,
+        };
+        assert!(validate_start_config(&ok).is_ok());
+
+        let empty_ssid = HotspotStartConfig { ssid: "   ".into(), ..ok.clone() };
+        assert!(validate_start_config(&empty_ssid).is_err());
+
+        let long_ssid = HotspotStartConfig { ssid: "a".repeat(33), ..ok.clone() };
+        assert!(validate_start_config(&long_ssid).is_err());
+
+        let short_pass = HotspotStartConfig { password: "1234567".into(), ..ok.clone() };
+        assert!(validate_start_config(&short_pass).is_err());
+
+        let long_pass = HotspotStartConfig { password: "p".repeat(64), ..ok.clone() };
+        assert!(validate_start_config(&long_pass).is_err());
+
+        let bad_band = HotspotStartConfig { band: "6ghz".into(), ..ok };
+        assert!(validate_start_config(&bad_band).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn parses_and_formats_windows_adapter_guid_roundtrip() {
+        let raw = "{69E1151E-0F30-87F2-9A60-D1C2FA949F9C}";
+        let parsed = platform::parse_guid(raw).expect("valid GUID");
+        assert_eq!(platform::format_guid(&parsed), "69e1151e-0f30-87f2-9a60-d1c2fa949f9c");
+        assert!(platform::parse_guid("not-a-guid").is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn detects_lan_to_wifi_vs_wifi_repeater_modes() {
+        let eth_guid = platform::parse_guid("{11111111-1111-1111-1111-111111111111}").unwrap();
+        let wifi_guid = platform::parse_guid("{22222222-2222-2222-2222-222222222222}").unwrap();
+        let softap_guid = platform::parse_guid("{33333333-3333-3333-3333-333333333333}").unwrap();
+
+        let eth_up = platform::AdapterInfo {
+            if_index: 13,
+            guid: eth_guid,
+            guid_str: platform::format_guid(&eth_guid),
+            friendly_name: "Ethernet".into(),
+            description: "Realtek PCIe 5GbE".into(),
+            if_type: 6,
+            oper_status: 1,
+            ipv4s: vec![Ipv4Addr::new(192, 168, 31, 6)],
+        };
+        let wifi_up = platform::AdapterInfo {
+            if_index: 20,
+            guid: wifi_guid,
+            guid_str: platform::format_guid(&wifi_guid),
+            friendly_name: "Wi-Fi".into(),
+            description: "Intel Wi-Fi 7 BE200".into(),
+            if_type: 71,
+            oper_status: 1,
+            ipv4s: vec![Ipv4Addr::new(192, 168, 31, 44)],
+        };
+        let softap_up = platform::AdapterInfo {
+            if_index: 14,
+            guid: softap_guid,
+            guid_str: platform::format_guid(&softap_guid),
+            friendly_name: "Wi-Fi 2".into(),
+            description: "Microsoft Wi-Fi Direct Virtual Adapter".into(),
+            if_type: 71,
+            oper_status: 1,
+            ipv4s: vec![Ipv4Addr::new(192, 168, 137, 1)],
+        };
+
+        let (mode_lan, adapter_lan, sta_lan) = platform::detect_sharing_mode(&[eth_up, wifi_up.clone(), softap_up.clone()], true);
+        assert_eq!(mode_lan, "lan-to-wifi");
+        assert_eq!(adapter_lan.as_deref(), Some("Ethernet"));
+        assert_eq!(sta_lan, None);
+
+        let (mode_rep, adapter_rep, sta_rep) = platform::detect_sharing_mode(&[wifi_up, softap_up], true);
+        assert_eq!(mode_rep, "wifi-repeater");
+        assert_eq!(adapter_rep.as_deref(), Some("Wi-Fi"));
+        assert_eq!(sta_rep, Some(20));
+
+        let (mode_none, _, _) = platform::detect_sharing_mode(&[], false);
+        assert_eq!(mode_none, "no-wifi");
+    }
+}

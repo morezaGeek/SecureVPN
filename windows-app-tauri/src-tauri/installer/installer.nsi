@@ -629,6 +629,11 @@ Section WebView2
 SectionEnd
 
 !macro StopBundledCoreProcesses
+  ; First cleanly stop any Windows Mobile Hotspot bound to a Secure VPN tunnel adapter so
+  ; icssvc releases the Wi-Fi driver cleanly before terminating any orphaned core processes.
+  nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command "try { Add-Type -AssemblyName System.Runtime.WindowsRuntime; $$null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]; $$null = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType = WindowsRuntime]; $$vpns = @('SecureVPN-SB','SecureVPN','SecureVPN-IKEv2'); foreach ($$p in [Windows.Networking.Connectivity.NetworkInformation]::GetConnectionProfiles()) { if ($$vpns -contains $$p.ProfileName) { $$m = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($$p); if ($$m.TetheringOperationalState -ne 'Off') { $$null = $$m.StopTetheringAsync(); Start-Sleep -Milliseconds 1200 }; break } } } catch {}"`
+  Pop $0
+  Pop $1
   ; Stop any orphaned sing-box.exe, xray.exe, or openconnect.exe running from Secure VPN's
   ; install or core-update directories before overwriting/removing files, without touching
   ; unrelated third-party copies (such as v2rayN).

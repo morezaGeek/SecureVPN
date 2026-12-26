@@ -12,7 +12,7 @@ use std::time::Duration;
 use reqwest::{redirect::Policy, Client};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncReadExt;
 
 use crate::commands::{self, AppState, PingTestState};
@@ -872,6 +872,21 @@ pub async fn core_install_update(
     );
 
     commands::stop_ping_tests(&pings).await;
+
+    // Explicitly stop Wi-Fi VPN Hotspot before tearing down the VPN tunnel for a core binary swap
+    // so Windows icssvc releases the Wi-Fi driver cleanly.
+    {
+        let app_for_hs = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(hs) = app_for_hs.try_state::<crate::hotspot::HotspotManager>() {
+                hs.clear_reconnect_intent();
+                if hs.is_active() {
+                    let _ = hs.stop_sync(&app_for_hs, Some("Stopping hotspot before core update"));
+                }
+            }
+        })
+        .await;
+    }
 
     let vpn_was_active = {
         let status = vpn.vpn_state.lock().await.status.clone();

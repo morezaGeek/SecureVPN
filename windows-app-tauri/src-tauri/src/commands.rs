@@ -121,8 +121,15 @@ fn kill_tracked_pids_now(state: &AppState) -> Vec<u32> {
 }
 
 /// Synchronous cleanup safe to invoke from window close, tray quit, and process exit handlers.
-/// Always restores the user's original Windows proxy settings and kills running core processes.
+/// Always stops any active VPN Wi-Fi Hotspot BEFORE tearing down the TUN adapter (zero-leak guarantee),
+/// restores the user's original Windows proxy settings, and kills running core processes.
 pub fn shutdown_cleanup_sync(app: &AppHandle) {
+    if let Some(hs) = app.try_state::<crate::hotspot::HotspotManager>() {
+        hs.clear_reconnect_intent();
+        if hs.is_active() {
+            let _ = hs.stop_sync(app, Some("Secure VPN closing"));
+        }
+    }
     crate::system_proxy::restore_system_proxy();
     if let Some(state) = app.try_state::<AppState>() {
         state.session.fetch_add(1, Ordering::SeqCst);
@@ -177,6 +184,17 @@ pub async fn app_maximize(window: Window) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn app_close(window: Window, state: State<'_, AppState>) -> Result<(), String> {
+    let app_handle = window.app_handle().clone();
+    let app_for_hs = app_handle.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Some(hs) = app_for_hs.try_state::<crate::hotspot::HotspotManager>() {
+            hs.clear_reconnect_intent();
+            if hs.is_active() {
+                let _ = hs.stop_sync(&app_for_hs, Some("Secure VPN closing"));
+            }
+        }
+    })
+    .await;
     clear_app_system_proxy();
     kill_active_pids(&state).await;
     state.is_running.store(false, Ordering::SeqCst);
@@ -314,6 +332,20 @@ pub async fn vpn_connect(
         s.stats = VpnStats::default();
         s.status = "connecting".into();
         s.profile = Some(profile.clone());
+    }
+
+    // If Wi-Fi VPN Hotspot is currently active, stop it cleanly BEFORE tearing down the old TUN
+    // adapter (remembering its config so we automatically re-bind it once the new tunnel is up).
+    {
+        let app_for_hs = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(hs) = app_for_hs.try_state::<crate::hotspot::HotspotManager>() {
+                if hs.mark_reconnect_intent().is_some() {
+                    let _ = hs.stop_sync(&app_for_hs, Some("Re-binding hotspot to new VPN tunnel"));
+                }
+            }
+        })
+        .await;
     }
 
     // Teardown any existing connection cleanly before starting the new one.
@@ -1071,9 +1103,57 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                 });
             }
 
+            // Re-bind or auto-start Wi-Fi VPN Hotspot onto the freshly connected VPN TUN adapter.
+            if !is_proxy_mode {
+                let hotspot_auto_start = profile
+                    .get("hotspotAutoStart")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let requested_hotspot_cfg: Option<crate::hotspot::HotspotStartConfig> = profile
+                    .get("hotspotConfig")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let rebind_cfg = app
+                    .try_state::<crate::hotspot::HotspotManager>()
+                    .and_then(|hs| hs.take_reconnect_config());
+                let target_hotspot_cfg = rebind_cfg.or_else(|| {
+                    if hotspot_auto_start {
+                        requested_hotspot_cfg
+                    } else {
+                        None
+                    }
+                });
+
+                if let Some(hs_cfg) = target_hotspot_cfg {
+                    let app_hs = app.clone();
+                    let session_hs = state.session.clone();
+                    let is_running_hs = state.is_running.clone();
+                    tokio::spawn(async move {
+                        // Give Windows NCSI a brief moment to register the fresh TUN ConnectionProfile
+                        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                        if !is_running_hs.load(Ordering::SeqCst)
+                            || session_hs.load(Ordering::SeqCst) != session
+                        {
+                            return;
+                        }
+                        let app_inner = app_hs.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Some(hs) = app_inner.try_state::<crate::hotspot::HotspotManager>() {
+                                let _ = hs.start(&app_inner, hs_cfg);
+                            }
+                        })
+                        .await;
+                    });
+                }
+            } else if let Some(hs) = app.try_state::<crate::hotspot::HotspotManager>() {
+                hs.clear_reconnect_intent();
+            }
+
             Ok(json!({ "success": true }))
         }
         Err(e) => {
+            if let Some(hs) = app.try_state::<crate::hotspot::HotspotManager>() {
+                hs.clear_reconnect_intent();
+            }
             crate::system_proxy::restore_system_proxy();
             state.ipv6_block.lock().await.take();
             state.kill_switch.lock().await.take();
@@ -1099,6 +1179,20 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
 
 #[tauri::command]
 pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    // 0. Zero-leak guard: stop any active Wi-Fi VPN Hotspot BEFORE killing the VPN tunnel!
+    {
+        let app_for_hs = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(hs) = app_for_hs.try_state::<crate::hotspot::HotspotManager>() {
+                hs.clear_reconnect_intent();
+                if hs.is_active() {
+                    let _ = hs.stop_sync(&app_for_hs, Some("VPN disconnected"));
+                }
+            }
+        })
+        .await;
+    }
+
     // 1. Advance session ID & stop flag FIRST so in-flight connect & exit monitors abort immediately.
     state.session.fetch_add(1, Ordering::SeqCst);
     state.is_running.store(false, Ordering::SeqCst);
@@ -1216,6 +1310,17 @@ pub async fn vpn_probe_failover_candidates(
 
     let mut paused_tun = false;
     if !is_proxy_mode {
+        // Stop any active Wi-Fi VPN Hotspot cleanly BEFORE pausing the dead TUN adapter
+        // (remembering reconnect intent so it auto-rebinds once the failover server connects).
+        let app_for_hs = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(hs) = app_for_hs.try_state::<crate::hotspot::HotspotManager>() {
+                if hs.mark_reconnect_intent().is_some() {
+                    let _ = hs.stop_sync(&app_for_hs, Some("Pausing hotspot while Smart Failover checks backup servers"));
+                }
+            }
+        })
+        .await;
         // Pause dead sing-box/xray so WinTun's 0.0.0.0/0 route disappears while WFP Kill Switch
         // (which permits sing-box.exe & xray.exe) keeps all other apps protected.
         kill_active_pids(&state).await;

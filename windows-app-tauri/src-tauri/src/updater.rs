@@ -5,7 +5,7 @@ use reqwest::{Client, redirect::Policy};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncReadExt;
 use crate::commands::{self, AppState};
 
@@ -221,6 +221,20 @@ pub async fn app_install_update(app: AppHandle, update: State<'_, UpdateState>, 
 
     update.installing.store(true, Ordering::SeqCst);
     let _ = app.emit("app:updateProgress", Progress { downloaded: asset.size, total: asset.size, phase: "installing" });
+    // Explicitly stop any active Wi-Fi VPN Hotspot BEFORE disconnecting VPN or launching Setup
+    // so Windows icssvc releases the Wi-Fi driver cleanly and never wedges the adapter.
+    {
+        let app_for_hs = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(hs) = app_for_hs.try_state::<crate::hotspot::HotspotManager>() {
+                hs.clear_reconnect_intent();
+                if hs.is_active() {
+                    let _ = hs.stop_sync(&app_for_hs, Some("Stopping hotspot before app update"));
+                }
+            }
+        })
+        .await;
+    }
     if let Err(error) = commands::vpn_disconnect(app.clone(), vpn).await {
         update.installing.store(false, Ordering::SeqCst);
         return Err(error);

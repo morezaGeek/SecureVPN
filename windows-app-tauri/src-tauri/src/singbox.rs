@@ -1383,6 +1383,10 @@ pub async fn build_singbox_config_with_rules(
             json!("169.254.0.0/16"),
             json!("100.64.0.0/10"),
         ]);
+    } else {
+        // Always exclude the Windows Mobile Hotspot / ICS private subnet (192.168.137.0/24)
+        // from TUN routes so tethered devices never hit a return-path routing loop.
+        route_exclude_addresses.push(json!("192.168.137.0/24"));
     }
     for ip in &custom_ips {
         route_exclude_addresses.push(json!(ip));
@@ -1607,6 +1611,20 @@ pub async fn build_singbox_config_with_rules(
         "listen_port": crate::system_proxy::APP_PROXY_PORT
     });
 
+    let tun_stack = profile
+        .get("tunStack")
+        .and_then(Value::as_str)
+        .or_else(|| singbox_cfg.get("tunStack").and_then(Value::as_str))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "system" | "mixed" | "gvisor"))
+        .unwrap_or_else(|| "system".to_string());
+    let tun_mtu: u64 = profile
+        .get("mtu")
+        .and_then(Value::as_u64)
+        .or_else(|| singbox_cfg.get("mtu").and_then(Value::as_u64))
+        .filter(|&m| (1280..=1500).contains(&m))
+        .unwrap_or(1400);
+
     let mut inbounds_vec: Vec<Value> = if is_proxy_mode {
         vec![mixed_inbound]
     } else {
@@ -1616,10 +1634,10 @@ pub async fn build_singbox_config_with_rules(
                 "tag": "tun-in",
                 "interface_name": "SecureVPN-SB",
                 "address": tun_addresses,
-                "mtu": 1400,
+                "mtu": tun_mtu,
                 "auto_route": true,
                 "strict_route": false,
-                "stack": "system",
+                "stack": tun_stack,
                 "endpoint_independent_nat": true,
                 "route_exclude_address": route_exclude_addresses
             }),

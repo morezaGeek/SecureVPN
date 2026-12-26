@@ -1,5 +1,5 @@
 import { useVpn } from '../context/VpnContext'
-import { Power, ArrowUp, ArrowDown, Clock, Globe, Shield, MapPin, Zap, Cpu, Activity, HardDrive, ChevronRight, RefreshCw, RotateCcw, X } from 'lucide-react'
+import { Power, ArrowUp, ArrowDown, Clock, Globe, Shield, MapPin, Zap, Cpu, Activity, HardDrive, ChevronRight, RefreshCw, RotateCcw, X, Wifi } from 'lucide-react'
 import { formatBytes, formatBits, formatDuration } from '../types'
 import { getFlag } from '../components/Flags'
 import { detectCountryCode, getCountryName, stripFlagEmojis } from '../utils/flags'
@@ -34,7 +34,7 @@ const CONNECTED_SPARKLES: Array<{ top: string; left: string; size: number; tail:
 ]
 
 export default function HomeScreen() {
-    const { connectionState, currentProfile, stats, originalIp, failoverNotice, failoverProbing, switchBackFromFailover, dismissFailoverNotice, profiles, subscriptions, settings, selectProfile, connect, disconnect, isFetchingOpenConnectGroups } = useVpn()
+    const { connectionState, currentProfile, stats, originalIp, failoverNotice, failoverProbing, switchBackFromFailover, dismissFailoverNotice, profiles, subscriptions, settings, selectProfile, connect, disconnect, isFetchingOpenConnectGroups, hotspotStatus, stopHotspot } = useVpn()
     const orderedProfiles = orderProfilesBySubscription(profiles, subscriptions)
     const [latency, setLatency] = useState<number | null>(null)
     const [isTestingLatency, setIsTestingLatency] = useState(false)
@@ -376,6 +376,39 @@ export default function HomeScreen() {
                                     <X size={13} aria-hidden="true" />
                                 </button>
                             </div>
+                        </div>
+                    )}
+                    {(hotspotStatus.state === 'running' || hotspotStatus.state === 'starting') && (
+                        <div
+                            className="failover-banner"
+                            role="status"
+                            style={{
+                                borderColor: 'rgba(16, 185, 129, 0.4)',
+                                background: 'rgba(16, 185, 129, 0.12)'
+                            }}
+                        >
+                            <div className="failover-banner-text">
+                                <Wifi size={14} style={{ color: 'var(--accent-green)' }} aria-hidden="true" />
+                                <span>
+                                    <strong>Wi-Fi VPN Hotspot:</strong>{' '}
+                                    {hotspotStatus.state === 'starting'
+                                        ? 'Starting…'
+                                        : `${hotspotStatus.ssid} · ${hotspotStatus.clients}/${hotspotStatus.maxClients || 8} devices`}
+                                </span>
+                            </div>
+                            {hotspotStatus.state === 'running' && (
+                                <div className="failover-banner-actions">
+                                    <button
+                                        type="button"
+                                        className="failover-banner-btn"
+                                        onClick={() => { void stopHotspot() }}
+                                        title="Stop Wi-Fi VPN Hotspot"
+                                    >
+                                        <Power size={12} aria-hidden="true" />
+                                        <span>Stop</span>
+                                    </button>
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>

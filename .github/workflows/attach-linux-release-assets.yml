@@ -1,0 +1,63 @@
+name: Attach Verified Linux Artifacts to GitHub Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Verified CI run ID containing linux-cli/linux-desktop artifacts"
+        required: true
+        type: string
+      tag:
+        description: "Target GitHub Release tag (e.g. v2.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  attach-and-publish:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download verified Linux artifacts from CI run ${{ inputs.run_id }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-assets
+          for art in linux-cli-amd64 linux-cli-arm64 linux-desktop-amd64 linux-desktop-arm64; do
+            gh run download "${{ inputs.run_id }}" --name "$art" --dir release-assets
+          done
+          sed 's/\r$//' scripts/install-linux.sh > release-assets/install-linux.sh
+          chmod +x release-assets/install-linux.sh
+          ls -lh release-assets/
+
+      - name: Upload Linux packages & installer script to release ${{ inputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.tag }}" release-assets/* --clobber
+
+      - name: Generate & upload unified SHA256SUMS.txt covering Windows + Linux assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p all-assets
+          gh release download "${{ inputs.tag }}" --dir all-assets --pattern '*' --skip-existing
+          rm -f all-assets/SHA256SUMS.txt
+          (
+            cd all-assets
+            LC_ALL=C sha256sum $(ls -1 | sort) > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          gh release upload "${{ inputs.tag }}" all-assets/SHA256SUMS.txt --clobber
+
+      - name: Publish release ${{ inputs.tag }} as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "${{ inputs.tag }}" --draft=false --latest
+          gh release view "${{ inputs.tag }}" --json tagName,isDraft,isPrerelease,url,assets

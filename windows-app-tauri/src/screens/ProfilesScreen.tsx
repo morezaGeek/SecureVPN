@@ -3,7 +3,7 @@ import { useVpn } from '../context/VpnContext'
 import { VpnProfile, VpnProtocol, AuthType, PROTOCOL_INFO, createDefaultProfile, SingboxTransport, SingboxSecurity,
     XHTTP_MODES, effectiveXhttpMode, linkXhttpMode } from '../types'
 import { Plus, Globe, Edit2, Trash2, X, Check, Download, Upload, Clipboard, RefreshCw, Link as LinkIcon, Database, Play, RotateCcw, Share2, ArrowDownWideNarrow, QrCode, Image as ImageIcon } from 'lucide-react'
-import { parseImportPayload, generateShareLink } from '../utils/linkParser'
+import { parseImportPayload, parseOvpnConfig, generateShareLink } from '../utils/linkParser'
 import { orderProfilesBySubscription, sortProfilesByPing, type ProfileSort } from '../utils/profilePresentation'
 import ProfileListCard from '../components/ProfileListCard'
 import QrModal from '../components/QrModal'
@@ -277,7 +277,8 @@ export default function ProfilesScreen() {
                     password: parsed.password || '',
                     ikev2AuthType: parsed.ikev2AuthType,
                     ikev2RemoteId: parsed.ikev2RemoteId,
-                    singboxConfig: parsed.protocol === 'ikev2' ? undefined : parsed.config
+                    openvpnConfig: parsed.openvpnConfig,
+                    singboxConfig: (parsed.protocol === 'ikev2' || parsed.protocol === 'openvpn') ? undefined : parsed.config
                 })
             }
             alert(`Imported ${parsedItems.length} profile(s) from QR image!`)
@@ -295,7 +296,8 @@ export default function ProfilesScreen() {
             const result = await api.showOpenDialog({
                 title: 'Import Profiles',
                 filters: [
-                    { name: 'VPN Configs & Backups', extensions: ['json', 'conf', 'yaml', 'yml', 'txt'] },
+                    { name: 'VPN Configs & Backups', extensions: ['json', 'ovpn', 'conf', 'yaml', 'yml', 'txt'] },
+                    { name: 'OpenVPN Profiles (.ovpn)', extensions: ['ovpn'] },
                     { name: 'All Files', extensions: ['*'] }
                 ],
                 properties: ['openFile']
@@ -334,7 +336,7 @@ export default function ProfilesScreen() {
                     if (!handledBackup) {
                         const parsedLinks = parseImportPayload(content, fileBaseName)
                         if (parsedLinks.length === 0) {
-                            alert('Could not find any supported VPN profiles in this file.\nSupported: SecureVPN JSON, sing-box JSON, Clash/Mihomo YAML, WireGuard .conf, or share URI lists.')
+                            alert('Could not find any supported VPN profiles in this file.\nSupported: OpenVPN (.ovpn), SecureVPN JSON, sing-box JSON, Clash/Mihomo YAML, WireGuard .conf, or share URI lists.')
                             return
                         }
                         for (const parsed of parsedLinks) {
@@ -391,7 +393,8 @@ export default function ProfilesScreen() {
                     password: parsed.password || '',
                     ikev2AuthType: parsed.ikev2AuthType,
                     ikev2RemoteId: parsed.ikev2RemoteId,
-                    singboxConfig: parsed.protocol === 'ikev2' ? undefined : parsed.config
+                    openvpnConfig: parsed.openvpnConfig,
+                    singboxConfig: (parsed.protocol === 'ikev2' || parsed.protocol === 'openvpn') ? undefined : parsed.config
                 }
                 addProfile(newProfile)
             }
@@ -780,7 +783,9 @@ export default function ProfilesScreen() {
                                                 protocol: nextProto,
                                                 port: nextProto === 'ikev2'
                                                     ? (prev.port === 443 ? 500 : prev.port)
-                                                    : (prev.protocol === 'ikev2' && prev.port === 500 ? 443 : prev.port)
+                                                    : nextProto === 'openvpn'
+                                                        ? (prev.port === 443 || prev.port === 500 ? 1194 : prev.port)
+                                                        : ((prev.protocol === 'ikev2' && prev.port === 500) || (prev.protocol === 'openvpn' && prev.port === 1194) ? 443 : prev.port)
                                             }))
                                         }}
                                     >
@@ -868,6 +873,125 @@ export default function ProfilesScreen() {
                                             placeholder={formData.serverAddress || 'vpn.example.com'}
                                             value={formData.ikev2RemoteId || ''}
                                             onChange={e => handleChange('ikev2RemoteId', e.target.value || undefined)}
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
+                            {formData.protocol === 'openvpn' && (
+                                <div style={{ marginTop: 'var(--spacing-md)', borderTop: '1px solid var(--border)', paddingTop: 'var(--spacing-md)' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 'var(--spacing-sm)' }}>
+                                        <p className="text-muted" style={{ margin: 0, fontSize: 12 }}>
+                                            OpenVPN SSL/TLS tunnel (Wintun on Windows, native OpenVPN on Linux). Import a <code>.ovpn</code> file or paste it below.
+                                        </p>
+                                        <button
+                                            type="button"
+                                            className="btn btn-secondary"
+                                            style={{ flexShrink: 0, padding: '6px 12px', fontSize: 12 }}
+                                            onClick={async () => {
+                                                const api = window.electronAPI
+                                                if (!api) return
+                                                const res = await api.showOpenDialog({
+                                                    title: 'Import OpenVPN (.ovpn) Profile',
+                                                    filters: [
+                                                        { name: 'OpenVPN Profiles', extensions: ['ovpn', 'conf'] },
+                                                        { name: 'All Files', extensions: ['*'] }
+                                                    ],
+                                                    properties: ['openFile']
+                                                })
+                                                if (!res.canceled && res.filePaths?.[0]) {
+                                                    const fp = res.filePaths[0]
+                                                    const base = fp.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, '') || ''
+                                                    const read = await api.readFile(fp)
+                                                    if (read.success && read.content) {
+                                                        const parsed = parseOvpnConfig(read.content, base)
+                                                        if (!parsed || !parsed.openvpnConfig) {
+                                                            alert('The selected file does not look like a valid OpenVPN (.ovpn) config.')
+                                                            return
+                                                        }
+                                                        setFormData(prev => ({
+                                                            ...prev,
+                                                            name: prev.name.trim() || parsed.name,
+                                                            serverAddress: parsed.config.address,
+                                                            port: parsed.config.port,
+                                                            openvpnConfig: {
+                                                                ...parsed.openvpnConfig!,
+                                                                keyPassphrase: prev.openvpnConfig?.keyPassphrase
+                                                            }
+                                                        }))
+                                                    }
+                                                }
+                                            }}
+                                        >
+                                            <Upload size={14} /> Import .ovpn
+                                        </button>
+                                    </div>
+
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--spacing-md)' }}>
+                                        <div className="form-group">
+                                            <label className="form-label">Username {formData.openvpnConfig?.requiresAuth ? '*' : '(Optional)'}</label>
+                                            <input
+                                                type="text"
+                                                className="form-input"
+                                                placeholder="OpenVPN username"
+                                                value={formData.username}
+                                                onChange={e => handleChange('username', e.target.value)}
+                                            />
+                                        </div>
+                                        <div className="form-group">
+                                            <label className="form-label">Password {formData.openvpnConfig?.requiresAuth ? '*' : '(Optional)'}</label>
+                                            <input
+                                                type="password"
+                                                className="form-input"
+                                                placeholder="••••••••"
+                                                value={formData.password}
+                                                onChange={e => handleChange('password', e.target.value)}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label">Private Key Passphrase (Optional)</label>
+                                        <input
+                                            type="password"
+                                            className="form-input"
+                                            placeholder="Only if private key is encrypted"
+                                            value={formData.openvpnConfig?.keyPassphrase || ''}
+                                            onChange={e => setFormData(prev => ({
+                                                ...prev,
+                                                openvpnConfig: {
+                                                    ovpnContent: prev.openvpnConfig?.ovpnContent || '',
+                                                    ...prev.openvpnConfig,
+                                                    keyPassphrase: e.target.value || undefined
+                                                }
+                                            }))}
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label">OpenVPN Configuration (.ovpn) *</label>
+                                        <textarea
+                                            className="form-input"
+                                            rows={6}
+                                            spellCheck={false}
+                                            style={{ fontFamily: 'monospace', fontSize: 11.5, resize: 'vertical' }}
+                                            placeholder={'client\ndev tun\nproto udp\nremote vpn.example.com 1194\n...'}
+                                            value={formData.openvpnConfig?.ovpnContent || ''}
+                                            onChange={e => {
+                                                const text = e.target.value
+                                                const parsed = parseOvpnConfig(text, formData.name)
+                                                setFormData(prev => ({
+                                                    ...prev,
+                                                    serverAddress: parsed?.config.address || prev.serverAddress,
+                                                    port: parsed?.config.port || prev.port,
+                                                    openvpnConfig: {
+                                                        ...prev.openvpnConfig,
+                                                        ...parsed?.openvpnConfig,
+                                                        ovpnContent: text,
+                                                        keyPassphrase: prev.openvpnConfig?.keyPassphrase
+                                                    }
+                                                }))
+                                            }}
                                         />
                                     </div>
                                 </div>
@@ -986,6 +1110,125 @@ export default function ProfilesScreen() {
                                             placeholder={formData.serverAddress || 'vpn.example.com'}
                                             value={formData.ikev2RemoteId || ''}
                                             onChange={e => handleChange('ikev2RemoteId', e.target.value || undefined)}
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
+                            {formData.protocol === 'openvpn' && (
+                                <div style={{ marginTop: 'var(--spacing-md)', borderTop: '1px solid var(--border)', paddingTop: 'var(--spacing-md)' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 'var(--spacing-sm)' }}>
+                                        <p className="text-muted" style={{ margin: 0, fontSize: 12 }}>
+                                            OpenVPN SSL/TLS tunnel (Wintun on Windows, native OpenVPN on Linux). Import a <code>.ovpn</code> file or paste it below.
+                                        </p>
+                                        <button
+                                            type="button"
+                                            className="btn btn-secondary"
+                                            style={{ flexShrink: 0, padding: '6px 12px', fontSize: 12 }}
+                                            onClick={async () => {
+                                                const api = window.electronAPI
+                                                if (!api) return
+                                                const res = await api.showOpenDialog({
+                                                    title: 'Import OpenVPN (.ovpn) Profile',
+                                                    filters: [
+                                                        { name: 'OpenVPN Profiles', extensions: ['ovpn', 'conf'] },
+                                                        { name: 'All Files', extensions: ['*'] }
+                                                    ],
+                                                    properties: ['openFile']
+                                                })
+                                                if (!res.canceled && res.filePaths?.[0]) {
+                                                    const fp = res.filePaths[0]
+                                                    const base = fp.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, '') || ''
+                                                    const read = await api.readFile(fp)
+                                                    if (read.success && read.content) {
+                                                        const parsed = parseOvpnConfig(read.content, base)
+                                                        if (!parsed || !parsed.openvpnConfig) {
+                                                            alert('The selected file does not look like a valid OpenVPN (.ovpn) config.')
+                                                            return
+                                                        }
+                                                        setFormData(prev => ({
+                                                            ...prev,
+                                                            name: prev.name.trim() || parsed.name,
+                                                            serverAddress: parsed.config.address,
+                                                            port: parsed.config.port,
+                                                            openvpnConfig: {
+                                                                ...parsed.openvpnConfig!,
+                                                                keyPassphrase: prev.openvpnConfig?.keyPassphrase
+                                                            }
+                                                        }))
+                                                    }
+                                                }
+                                            }}
+                                        >
+                                            <Upload size={14} /> Import .ovpn
+                                        </button>
+                                    </div>
+
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--spacing-md)' }}>
+                                        <div className="form-group">
+                                            <label className="form-label">Username {formData.openvpnConfig?.requiresAuth ? '*' : '(Optional)'}</label>
+                                            <input
+                                                type="text"
+                                                className="form-input"
+                                                placeholder="OpenVPN username"
+                                                value={formData.username}
+                                                onChange={e => handleChange('username', e.target.value)}
+                                            />
+                                        </div>
+                                        <div className="form-group">
+                                            <label className="form-label">Password {formData.openvpnConfig?.requiresAuth ? '*' : '(Optional)'}</label>
+                                            <input
+                                                type="password"
+                                                className="form-input"
+                                                placeholder="••••••••"
+                                                value={formData.password}
+                                                onChange={e => handleChange('password', e.target.value)}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label">Private Key Passphrase (Optional)</label>
+                                        <input
+                                            type="password"
+                                            className="form-input"
+                                            placeholder="Only if private key is encrypted"
+                                            value={formData.openvpnConfig?.keyPassphrase || ''}
+                                            onChange={e => setFormData(prev => ({
+                                                ...prev,
+                                                openvpnConfig: {
+                                                    ovpnContent: prev.openvpnConfig?.ovpnContent || '',
+                                                    ...prev.openvpnConfig,
+                                                    keyPassphrase: e.target.value || undefined
+                                                }
+                                            }))}
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label className="form-label">OpenVPN Configuration (.ovpn) *</label>
+                                        <textarea
+                                            className="form-input"
+                                            rows={6}
+                                            spellCheck={false}
+                                            style={{ fontFamily: 'monospace', fontSize: 11.5, resize: 'vertical' }}
+                                            placeholder={'client\ndev tun\nproto udp\nremote vpn.example.com 1194\n...'}
+                                            value={formData.openvpnConfig?.ovpnContent || ''}
+                                            onChange={e => {
+                                                const text = e.target.value
+                                                const parsed = parseOvpnConfig(text, formData.name)
+                                                setFormData(prev => ({
+                                                    ...prev,
+                                                    serverAddress: parsed?.config.address || prev.serverAddress,
+                                                    port: parsed?.config.port || prev.port,
+                                                    openvpnConfig: {
+                                                        ...prev.openvpnConfig,
+                                                        ...parsed?.openvpnConfig,
+                                                        ovpnContent: text,
+                                                        keyPassphrase: prev.openvpnConfig?.keyPassphrase
+                                                    }
+                                                }))
+                                            }}
                                         />
                                     </div>
                                 </div>

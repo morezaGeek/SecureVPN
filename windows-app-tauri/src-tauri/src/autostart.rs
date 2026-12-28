@@ -156,14 +156,46 @@ fn remove_legacy_run_key() {
 }
 
 pub fn is_autostart_enabled_sync() -> bool {
-    hidden_command("schtasks")
-        .args(["/Query", "/TN", TASK_NAME])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    #[cfg(windows)]
+    {
+        hidden_command("schtasks")
+            .args(["/Query", "/TN", TASK_NAME])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return std::path::PathBuf::from(home)
+                .join(".config/autostart/secure-vpn.desktop")
+                .is_file();
+        }
+        false
+    }
 }
 
 pub fn set_autostart_sync(enabled: bool) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var("HOME").map_err(|_| "HOME not set".to_string())?;
+        let dir = std::path::PathBuf::from(home).join(".config/autostart");
+        let desktop_file = dir.join("secure-vpn.desktop");
+        if !enabled {
+            let _ = std::fs::remove_file(&desktop_file);
+            return Ok(false);
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("secure-vpn-desktop"));
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Secure VPN\nExec=\"{}\" --autostart\nX-GNOME-Autostart-enabled=true\n",
+            exe.display()
+        );
+        std::fs::write(&desktop_file, entry).map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
     // Always remove any legacy HKCU Run entry (blocked by UAC for requireAdministrator apps)
     remove_legacy_run_key();
 
@@ -216,6 +248,7 @@ pub fn set_autostart_sync(enabled: bool) -> Result<bool, String> {
         return Err("Windows Task Scheduler did not confirm the startup task".into());
     }
     Ok(true)
+    }
 }
 
 #[tauri::command]

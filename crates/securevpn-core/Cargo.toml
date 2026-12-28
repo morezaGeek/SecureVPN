@@ -1,0 +1,36 @@
+[package]
+name = "securevpn-core"
+version = "2.1.0"
+edition = "2021"
+description = "Cross-platform Secure VPN core engine (OpenVPN, sing-box, Xray, OpenConnect, IKEv2, Kill Switch, Self-Updaters)"
+authors = ["Secure VPN"]
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "socks", "http2", "json"] }
+sha2 = "0.10"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac", "simple"] }
+aes-gcm = "0.10"
+base64 = "0.22"
+semver = "1"
+regex = "1"
+url = "2.5"
+chrono = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
+rand = "0.8"
+uuid = { version = "1", features = ["v4"] }
+log = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }

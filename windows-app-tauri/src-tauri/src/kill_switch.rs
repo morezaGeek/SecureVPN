@@ -1,20 +1,5 @@
-use std::ffi::OsStr;
 use std::net::{IpAddr, Ipv4Addr};
-use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::ptr::{null, null_mut};
-
-use windows_sys::core::{w, GUID};
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
-use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
-
-// Dedicated sublayer GUID for SecureVPN dynamic Kill Switch filters.
-const KILLSWITCH_SUBLAYER_GUID: GUID = GUID::from_u128(0x7c8a53d2_41f9_4b8e_9c12_9b559b5a62fd);
-
-pub struct WfpKillSwitch(HANDLE);
-
-unsafe impl Send for WfpKillSwitch {}
 
 #[derive(Debug, Clone)]
 pub struct KillSwitchConfig {
@@ -24,6 +9,27 @@ pub struct KillSwitchConfig {
     pub allowed_server_ips: Vec<IpAddr>,
     pub allowed_app_paths: Vec<PathBuf>,
 }
+
+#[cfg(windows)]
+mod platform {
+    use super::{private_ipv4_subnets, KillSwitchConfig};
+    use std::ffi::OsStr;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use std::ptr::{null, null_mut};
+
+    use windows_sys::core::{w, GUID};
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+    use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
+
+    // Dedicated sublayer GUID for SecureVPN dynamic Kill Switch filters.
+    const KILLSWITCH_SUBLAYER_GUID: GUID = GUID::from_u128(0x7c8a53d2_41f9_4b8e_9c12_9b559b5a62fd);
+
+    pub struct WfpKillSwitch(HANDLE);
+
+    unsafe impl Send for WfpKillSwitch {}
 
 impl WfpKillSwitch {
     /// Installs a kernel-enforced dynamic WFP Kill Switch (`FWPM_SESSION_FLAG_DYNAMIC`).
@@ -278,6 +284,44 @@ impl Drop for WfpKillSwitch {
     }
 }
 
+fn check(status: u32) -> Result<(), String> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("Windows Filtering Platform Kill Switch error 0x{status:08x}"))
+    }
+}
+} // mod platform (windows)
+
+#[cfg(not(windows))]
+mod platform {
+    use super::KillSwitchConfig;
+
+    pub struct WfpKillSwitch;
+
+    impl WfpKillSwitch {
+        pub fn install(cfg: &KillSwitchConfig) -> Result<Self, String> {
+            let linux_cfg = securevpn_core::linux_net::LinuxKillSwitchConfig {
+                allow_lan: cfg.allow_lan,
+                allow_ipv6: false,
+                allowed_server_ips: cfg.allowed_server_ips.clone(),
+                tunnel_ifaces: vec!["svpn0".into(), "svpn-ovpn0".into(), "tun+".into()],
+                allow_lan_port: None,
+            };
+            let _ = securevpn_core::linux_net::install_linux_killswitch(&linux_cfg)?;
+            Ok(Self)
+        }
+    }
+
+    impl Drop for WfpKillSwitch {
+        fn drop(&mut self) {
+            securevpn_core::linux_net::remove_linux_killswitch();
+        }
+    }
+}
+
+pub use platform::WfpKillSwitch;
+
 pub fn private_ipv4_subnets() -> Vec<(Ipv4Addr, u32)> {
     vec![
         (Ipv4Addr::new(10, 0, 0, 0), 0xFF00_0000),      // 10.0.0.0/8
@@ -285,14 +329,6 @@ pub fn private_ipv4_subnets() -> Vec<(Ipv4Addr, u32)> {
         (Ipv4Addr::new(192, 168, 0, 0), 0xFFFF_0000),   // 192.168.0.0/16
         (Ipv4Addr::new(169, 254, 0, 0), 0xFFFF_0000),   // 169.254.0.0/16
     ]
-}
-
-fn check(status: u32) -> Result<(), String> {
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(format!("Windows Filtering Platform Kill Switch error 0x{status:08x}"))
-    }
 }
 
 #[cfg(test)]

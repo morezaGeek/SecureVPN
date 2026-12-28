@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|purge)
+        if [ -d /run/systemd/system ]; then
+            systemctl stop secure-vpn.service 2>/dev/null || true
+            systemctl disable secure-vpn.service 2>/dev/null || true
+        fi
+        /usr/bin/secure-vpnd --cleanup-only 2>/dev/null || true
+        ;;
+esac
+
+exit 0

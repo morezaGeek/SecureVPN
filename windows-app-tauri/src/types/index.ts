@@ -1,6 +1,7 @@
 // VPN Protocol types
 export type VpnProtocol =
     | 'openconnect'
+    | 'openvpn'
     | 'ikev2'
     | 'vless'
     | 'vmess'
@@ -13,6 +14,7 @@ export type VpnProtocol =
 
 export const PROTOCOL_INFO: Record<VpnProtocol, { displayName: string; description: string }> = {
     openconnect: { displayName: 'OpenConnect', description: 'Cisco AnyConnect compatible' },
+    openvpn: { displayName: 'OpenVPN', description: 'OpenVPN SSL/TLS (.ovpn profile)' },
     ikev2: { displayName: 'IKEv2', description: 'Native OS IKEv2 / IPsec VPN' },
     vless: { displayName: 'VLESS', description: 'Lightweight V2Ray protocol' },
     vmess: { displayName: 'VMess', description: 'V2Ray main protocol' },
@@ -105,6 +107,17 @@ export interface SingboxProfile {
     bypassIps?: string[]
 }
 
+export interface OpenVpnConfig {
+    ovpnContent: string
+    keyPassphrase?: string
+    remoteHost?: string
+    remotePort?: number
+    proto?: 'udp' | 'tcp' | string
+    dataCiphers?: string
+    requiresAuth?: boolean
+    routeNopull?: boolean
+}
+
 // Connection state
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'disconnecting' | 'error'
 
@@ -153,6 +166,9 @@ export interface VpnProfile {
     // IKEv2 specific
     ikev2AuthType?: 'eap' | 'psk'
     ikev2RemoteId?: string
+
+    // OpenVPN specific (.ovpn inline profile)
+    openvpnConfig?: OpenVpnConfig
 
     // sing-box specific (for VLESS, VMess, Trojan, Shadowsocks)
     singboxConfig?: SingboxProfile

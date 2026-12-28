@@ -22,7 +22,7 @@ export interface SvpnEnvelope {
 export interface SvpnBackupPayload {
     version: 1
     exportedAt: number
-    platform: 'windows' | 'android'
+    platform: 'windows' | 'android' | 'linux'
     shareLinks: string[]
     subscriptions: Array<{ name: string; url: string }>
     profiles?: VpnProfile[]
@@ -83,6 +83,20 @@ export function buildPortableShareLinks(profiles: VpnProfile[]): string[] {
                 ? encodeURIComponent(p.password || '')
                 : `${encodeURIComponent(p.username || '')}:${encodeURIComponent(p.password || '')}`
             links.push(`ikev2://${cred}@${host}:${p.port || 500}?${params.toString()}#${encodeURIComponent(p.name)}`)
+            continue
+        }
+        if (p.protocol === 'openvpn' && p.openvpnConfig?.ovpnContent && p.serverAddress) {
+            const host = p.serverAddress.includes(':') && !p.serverAddress.startsWith('[')
+                ? `[${p.serverAddress}]` : p.serverAddress
+            const cred = p.username || p.password
+                ? `${encodeURIComponent(p.username || '')}:${encodeURIComponent(p.password || '')}@`
+                : ''
+            const b64 = bytesToBase64(new TextEncoder().encode(p.openvpnConfig.ovpnContent))
+                .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+            const params = new URLSearchParams()
+            params.set('ovpn', b64)
+            if (p.openvpnConfig.keyPassphrase) params.set('passphrase', p.openvpnConfig.keyPassphrase)
+            links.push(`openvpn://${cred}${host}:${p.port || 1194}/?${params.toString()}#${encodeURIComponent(p.name)}`)
             continue
         }
         if (p.protocol === 'openconnect' && p.serverAddress) {

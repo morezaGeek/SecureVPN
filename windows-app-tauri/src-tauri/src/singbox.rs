@@ -1758,21 +1758,26 @@ pub async fn spawn_singbox(
     session_id: Arc<AtomicU64>,
     session: u64,
 ) -> Result<u32, String> {
-    let check = Command::new(&bin_path)
-        .args(["check", "-c"]).arg(&config_path)
-        .creation_flags(0x08000000)
+    let mut check_cmd = Command::new(&bin_path);
+    check_cmd.args(["check", "-c"]).arg(&config_path);
+    #[cfg(windows)]
+    check_cmd.creation_flags(0x08000000);
+    let check = check_cmd
         .output().await.map_err(|e| format!("Cannot validate sing-box configuration: {}", e))?;
     if !check.status.success() {
         let error = strip_ansi_codes(&String::from_utf8_lossy(&check.stderr));
         return Err(format!("Invalid VPN configuration: {}", error.trim()));
     }
-    let mut child = Command::new(&bin_path)
+    let mut run_cmd = Command::new(&bin_path);
+    run_cmd
         .arg("run")
         .arg("-c")
         .arg(&config_path)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW on Windows
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    run_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW on Windows
+    let mut child = run_cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn sing-box: {}", e))?;
 

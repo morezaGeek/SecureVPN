@@ -6,7 +6,7 @@
 // - Clash / Clash.Meta / Mihomo YAML subscriptions (proxies:)
 // - Base64-encoded payloads of any of the above
 
-import { VpnProtocol, SingboxProfile, SingboxTransport, SingboxSecurity } from '../types'
+import { VpnProtocol, SingboxProfile, SingboxTransport, SingboxSecurity, OpenVpnConfig } from '../types'
 
 export interface ParsedLink {
     protocol: VpnProtocol
@@ -16,9 +16,10 @@ export interface ParsedLink {
     password?: string
     ikev2AuthType?: 'eap' | 'psk'
     ikev2RemoteId?: string
+    openvpnConfig?: OpenVpnConfig
 }
 
-const SUPPORTED_URI_RE = /^(vless|vmess|trojan|ss|hysteria2|hy2|tuic|anytls|wireguard|wg|ikev2):\/\//i
+const SUPPORTED_URI_RE = /^(vless|vmess|trojan|ss|hysteria2|hy2|tuic|anytls|wireguard|wg|ikev2|openvpn):\/\//i
 
 function encodeBase64Text(text: string): string {
     return btoa(Array.from(new TextEncoder().encode(text), byte => String.fromCharCode(byte)).join(''))
@@ -163,9 +164,106 @@ export function parseShareLink(link: string): ParsedLink | null {
         return parseWireGuardLink(link)
     } else if (lower.startsWith('ikev2://')) {
         return parseIkev2Link(link)
+    } else if (lower.startsWith('openvpn://')) {
+        return parseOpenVpnLink(link)
     }
 
     return null
+}
+
+/**
+ * Detect whether a text payload is a raw OpenVPN `.ovpn` configuration
+ */
+export function looksLikeOvpn(text: string): boolean {
+    const hasRemote = /^\s*remote\s+\S+/im.test(text)
+    const hasMarker = /^\s*(client|dev\s+(tun|tap)|proto\s+(udp|tcp)|<ca>|<tls-crypt|<tls-auth>|tls-client)\b/im.test(text)
+    return hasRemote && hasMarker
+}
+
+/**
+ * Parse a raw OpenVPN `.ovpn` file (inline certs/keys preserved; remote host/port/proto extracted)
+ */
+export function parseOvpnConfig(raw: string, fallbackName?: string): ParsedLink | null {
+    const content = raw.replace(/^\uFEFF/, '').trim()
+    if (!looksLikeOvpn(content)) return null
+
+    let remoteHost = ''
+    let remotePort = 1194
+    let proto: 'udp' | 'tcp' = 'udp'
+    let requiresAuth = false
+    let inBlock = false
+
+    for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim()
+        if (!line) continue
+        if (inBlock) {
+            if (/^<\/[^>]+>$/.test(line)) inBlock = false
+            continue
+        }
+        if (line.startsWith('#') || line.startsWith(';')) continue
+        if (/^<[^/][^>]*>$/.test(line)) {
+            inBlock = true
+            continue
+        }
+        const parts = line.split(/\s+/)
+        const dir = parts[0].toLowerCase()
+        if (dir === 'remote' && parts.length >= 2 && !remoteHost) {
+            remoteHost = parts[1].replace(/^"|"$/g, '')
+            if (parts[2] && /^\d+$/.test(parts[2])) remotePort = parseInt(parts[2], 10)
+            if (parts[3]) proto = parts[3].toLowerCase().startsWith('tcp') ? 'tcp' : 'udp'
+        } else if ((dir === 'port' || dir === 'rport') && parts[1] && /^\d+$/.test(parts[1])) {
+            remotePort = parseInt(parts[1], 10)
+        } else if (dir === 'proto' && parts[1]) {
+            proto = parts[1].toLowerCase().startsWith('tcp') ? 'tcp' : 'udp'
+        } else if (dir === 'auth-user-pass') {
+            requiresAuth = true
+        }
+    }
+
+    if (!remoteHost) return null
+    const name = (fallbackName || '').trim() || `OpenVPN-${remoteHost}`
+    return {
+        protocol: 'openvpn',
+        name,
+        config: {
+            uuid: '',
+            address: remoteHost,
+            port: remotePort,
+            transport: 'tcp',
+            security: 'none'
+        },
+        openvpnConfig: {
+            ovpnContent: content,
+            remoteHost,
+            remotePort,
+            proto,
+            requiresAuth
+        }
+    }
+}
+
+/**
+ * Parse openvpn://[user:pass@]host[:port]/?ovpn=<base64>#name
+ */
+export function parseOpenVpnLink(link: string): ParsedLink | null {
+    try {
+        const uri = new URL(link.replace(/^openvpn:\/\//i, 'http://'))
+        const ovpnB64 = uri.searchParams.get('ovpn') || uri.searchParams.get('config')
+        if (!ovpnB64) return null
+        const ovpnContent = decodeBase64Text(ovpnB64)
+        const name = safeDecodeURIComponent(uri.hash.slice(1)) || undefined
+        const parsed = parseOvpnConfig(ovpnContent, name)
+        if (!parsed) return null
+        parsed.username = safeDecodeURIComponent(uri.username) || undefined
+        parsed.password = safeDecodeURIComponent(uri.password) || undefined
+        const passphrase = uri.searchParams.get('passphrase')
+        if (passphrase && parsed.openvpnConfig) {
+            parsed.openvpnConfig.keyPassphrase = safeDecodeURIComponent(passphrase)
+        }
+        return parsed
+    } catch {
+        return null
+    }
 }
 
 /**
@@ -1366,6 +1464,12 @@ export function parseClashYaml(raw: string): ParsedLink[] {
 function parseDecodedImportPayload(text: string, fallbackName?: string): ParsedLink[] {
     const trimmed = text.trim()
     if (!trimmed) return []
+
+    // 0. OpenVPN .ovpn file
+    if (looksLikeOvpn(trimmed)) {
+        const ovpn = parseOvpnConfig(trimmed, fallbackName)
+        return ovpn ? [ovpn] : []
+    }
 
     // 1. WireGuard .conf INI
     if (/^\s*\[Interface\]/im.test(trimmed) && /^\s*\[Peer\]/im.test(trimmed)) {

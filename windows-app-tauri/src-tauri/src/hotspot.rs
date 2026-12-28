@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::state::VpnLog;
 
 /// Candidate VPN tunnel adapter friendly names managed by Secure VPN, in priority order.
-pub const VPN_UPLINK_ADAPTERS: &[&str] = &["SecureVPN-SB", "SecureVPN", "SecureVPN-IKEv2"];
+pub const VPN_UPLINK_ADAPTERS: &[&str] = &["SecureVPN-SB", "SecureVPN-OVPN", "SecureVPN", "SecureVPN-IKEv2"];
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);

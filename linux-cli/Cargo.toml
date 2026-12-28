@@ -1,0 +1,90 @@
+[package]
+name = "secure-vpn-cli"
+version = "2.1.0"
+edition = "2021"
+description = "Secure VPN Headless Linux Daemon (secure-vpnd), CLI & Interactive TUI (Debian & RedHat)"
+authors = ["Secure VPN"]
+license = "MIT"
+
+[[bin]]
+name = "secure-vpnd"
+path = "src/bin/secure-vpnd.rs"
+
+[[bin]]
+name = "secure-vpn"
+path = "src/bin/secure-vpn.rs"
+
+[dependencies]
+securevpn-core = { path = "../crates/securevpn-core" }
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ratatui = "0.29"
+crossterm = "0.28"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[package.metadata.deb]
+name = "secure-vpn-cli"
+maintainer = "Secure VPN <support@securevpn.local>"
+copyright = "2026, Secure VPN"
+section = "net"
+priority = "optional"
+depends = "ca-certificates, iproute2"
+recommends = "openvpn, openconnect, strongswan, nftables"
+extended-description = """\
+Secure VPN headless Linux engine (secure-vpnd systemd daemon, scriptable CLI,
+and interactive terminal TUI) with bundled sing-box-lx, Xray-core, and Iran GEO
+split-routing rule-sets. Supports VLESS, VMess, Trojan, Shadowsocks, Hysteria2,
+TUIC v5, AnyTLS, WireGuard, OpenVPN, OpenConnect, and IKEv2 with zero GUI dependencies."""
+assets = [
+    ["target/release/secure-vpn", "usr/bin/secure-vpn", "755"],
+    ["target/release/secure-vpnd", "usr/bin/secure-vpnd", "755"],
+    ["packaging/systemd/secure-vpn.service", "usr/lib/systemd/system/secure-vpn.service", "644"],
+    ["packaging/assets/sing-box", "usr/lib/secure-vpn/sing-box", "755"],
+    ["packaging/assets/xray", "usr/lib/secure-vpn/xray", "755"],
+    ["packaging/assets/rules/*", "usr/share/secure-vpn/rules/", "644"],
+]
+maintainer-scripts = "packaging/debian/"
+
+[package.metadata.generate-rpm]
+name = "secure-vpn-cli"
+license = "MIT"
+summary = "Secure VPN Headless Linux Daemon, CLI & Interactive TUI"
+assets = [
+    { source = "target/release/secure-vpn", dest = "/usr/bin/secure-vpn", mode = "0755" },
+    { source = "target/release/secure-vpnd", dest = "/usr/bin/secure-vpnd", mode = "0755" },
+    { source = "packaging/systemd/secure-vpn.service", dest = "/usr/lib/systemd/system/secure-vpn.service", mode = "0644" },
+    { source = "packaging/assets/sing-box", dest = "/usr/lib/secure-vpn/sing-box", mode = "0755" },
+    { source = "packaging/assets/xray", dest = "/usr/lib/secure-vpn/xray", mode = "0755" },
+    { source = "packaging/assets/rules/*", dest = "/usr/share/secure-vpn/rules/", mode = "0644" },
+]
+post_install_script = """
+getent group securevpn >/dev/null || groupadd -r securevpn
+mkdir -p /var/lib/secure-vpn /run/secure-vpn
+chown root:securevpn /var/lib/secure-vpn /run/secure-vpn
+chmod 0770 /var/lib/secure-vpn /run/secure-vpn
+if command -v restorecon >/dev/null 2>&1; then restorecon -RF /usr/bin/secure-vpn /usr/bin/secure-vpnd /usr/lib/secure-vpn /var/lib/secure-vpn 2>/dev/null || true; fi
+if [ -d /run/systemd/system ]; then systemctl daemon-reload 2>/dev/null || true; systemctl try-restart secure-vpn.service 2>/dev/null || true; fi
+"""
+pre_uninstall_script = """
+if [ "$1" = "0" ]; then
+  if [ -d /run/systemd/system ]; then systemctl stop secure-vpn.service 2>/dev/null || true; systemctl disable secure-vpn.service 2>/dev/null || true; fi
+  /usr/bin/secure-vpnd --cleanup-only 2>/dev/null || true
+fi
+"""
+
+[package.metadata.generate-rpm.requires]
+ca-certificates = "*"
+iproute = "*"
+
+[package.metadata.generate-rpm.recommends]
+openvpn = "*"
+openconnect = "*"
+strongswan = "*"
+nftables = "*"

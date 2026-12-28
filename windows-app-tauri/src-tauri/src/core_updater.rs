@@ -621,6 +621,33 @@ async fn check_single_core(app: &AppHandle, client: &Client, kind: CoreKind) -> 
         Err(_) => None,
     };
 
+    #[cfg(target_os = "linux")]
+    {
+        let _ = client;
+        return match securevpn_core::updaters::check_core_latest(kind.repo()).await {
+            Ok(latest) => {
+                let update_available = is_newer_version(current.as_deref(), &latest);
+                CoreStatusInfo {
+                    core: kind.id().to_string(),
+                    current_version: current,
+                    latest_version: Some(latest),
+                    update_available,
+                    asset_size: None,
+                    error: None,
+                }
+            }
+            Err(err) => CoreStatusInfo {
+                core: kind.id().to_string(),
+                current_version: current,
+                latest_version: None,
+                update_available: false,
+                asset_size: None,
+                error: Some(err),
+            },
+        };
+    }
+
+    #[cfg(not(target_os = "linux"))]
     match fetch_releases(client, kind.repo()).await {
         Ok(releases) => match select_latest_release(kind, releases) {
             Some(selected) => {
@@ -715,6 +742,37 @@ pub async fn core_install_update(
     }
     let _guard = BusyGuard(&core_update.busy);
 
+    #[cfg(target_os = "linux")]
+    {
+        let _ = &pings;
+        let vpn_was_active = vpn.is_running.load(AtomicOrdering::SeqCst);
+        let install_path = if unsafe { libc::geteuid() } == 0 {
+            PathBuf::from("/usr/lib/secure-vpn").join(if kind == CoreKind::Singbox { "sing-box" } else { "xray" })
+        } else {
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
+            home.join(".local/share/secure-vpn/cores").join(if kind == CoreKind::Singbox { "sing-box" } else { "xray" })
+        };
+        let _ = app.emit(
+            "core:updateProgress",
+            CoreProgress { core: kind.id(), downloaded: 0, total: 100, phase: "downloading" },
+        );
+        if vpn_was_active {
+            let _ = commands::vpn_disconnect(app.clone(), vpn).await;
+        }
+        let ver = securevpn_core::updaters::update_linux_core_binary(kind.id(), &install_path).await?;
+        let _ = app.emit(
+            "core:updateProgress",
+            CoreProgress { core: kind.id(), downloaded: 100, total: 100, phase: "installing" },
+        );
+        return Ok(CoreInstallResult {
+            core: kind.id().to_string(),
+            version: ver,
+            disconnected_vpn: vpn_was_active,
+        });
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
     let target_exe = resolve_install_target(&app, kind)?;
     let target_dir = target_exe
         .parent()
@@ -910,6 +968,7 @@ pub async fn core_install_update(
         version: verified_version,
         disconnected_vpn: vpn_was_active,
     })
+    }
 }
 
 #[cfg(test)]

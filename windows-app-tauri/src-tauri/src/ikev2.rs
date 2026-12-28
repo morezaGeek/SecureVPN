@@ -1,8 +1,11 @@
 use serde_json::Value;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[cfg(windows)]
 use std::process::Command;
 
 pub const IKEV2_CONNECTION_NAME: &str = "SecureVPN-IKEv2";
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +107,7 @@ Set-VpnConnectionIPsecConfiguration -ConnectionName {name_q} -AuthenticationTran
     )
 }
 
+#[cfg(windows)]
 pub async fn connect_ikev2(cfg: &Ikev2Config) -> Result<String, String> {
     let script = build_provision_script(cfg);
     let prov = tokio::process::Command::new("powershell.exe")
@@ -140,6 +144,20 @@ pub async fn connect_ikev2(cfg: &Ikev2Config) -> Result<String, String> {
     Ok(query_ikev2_private_ip().await.unwrap_or_else(|| "IKEv2 Connected".into()))
 }
 
+#[cfg(not(windows))]
+pub async fn connect_ikev2(cfg: &Ikev2Config) -> Result<String, String> {
+    let server = cfg.server_address.clone();
+    let user = cfg.username.clone();
+    let pass = cfg.password.clone();
+    let remote_id = cfg.remote_id.clone();
+    tokio::task::spawn_blocking(move || {
+        securevpn_core::linux_net::start_linux_ikev2(&server, &user, &pass, Some(&remote_id))
+    })
+    .await
+    .map_err(|e| format!("Linux IKEv2 task failed: {e}"))?
+}
+
+#[cfg(windows)]
 pub async fn query_ikev2_private_ip() -> Option<String> {
     let name_q = ps_single_quote(IKEV2_CONNECTION_NAME);
     let cmd = format!(
@@ -155,6 +173,12 @@ pub async fn query_ikev2_private_ip() -> Option<String> {
     if ip.is_empty() { None } else { Some(ip) }
 }
 
+#[cfg(not(windows))]
+pub async fn query_ikev2_private_ip() -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
 pub async fn query_ikev2_stats() -> Option<(bool, u64, u64)> {
     let name_q = ps_single_quote(IKEV2_CONNECTION_NAME);
     let cmd = format!(
@@ -182,6 +206,12 @@ if ($s) {{ \"ON|$($s.ReceivedBytes)|$($s.SentBytes)\" }} else {{ 'ON|0|0' }} }}"
     None
 }
 
+#[cfg(not(windows))]
+pub async fn query_ikev2_stats() -> Option<(bool, u64, u64)> {
+    Some((true, 0, 0))
+}
+
+#[cfg(windows)]
 pub fn disconnect_ikev2_sync() {
     let _ = Command::new("rasdial.exe")
         .args([IKEV2_CONNECTION_NAME, "/DISCONNECT"])
@@ -193,6 +223,11 @@ pub fn disconnect_ikev2_sync() {
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &cleanup])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
+}
+
+#[cfg(not(windows))]
+pub fn disconnect_ikev2_sync() {
+    securevpn_core::linux_net::stop_linux_ikev2();
 }
 
 #[cfg(test)]

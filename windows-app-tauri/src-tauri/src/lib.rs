@@ -9,6 +9,7 @@ mod hotspot;
 mod rules_updater;
 pub mod iran_ips;
 mod openconnect;
+mod openvpn;
 mod ipv6;
 mod kill_switch;
 mod ikev2;
@@ -51,6 +52,7 @@ pub fn run() {
         lan_fw_active: Arc::new(AtomicBool::new(false)),
         openconnect_active: Arc::new(AtomicBool::new(false)),
         openconnect_server_ip: Arc::new(std::sync::Mutex::new(None)),
+        openvpn_handle: Mutex::new(None),
         smart_failover_enabled: Arc::new(AtomicBool::new(false)),
         failover_probing: Arc::new(AtomicBool::new(false)),
         is_running: Arc::new(AtomicBool::new(false)),

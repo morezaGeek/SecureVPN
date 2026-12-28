@@ -50,7 +50,7 @@ pub fn snapshot_batch_test_pids() -> Vec<u32> {
 
 pub fn is_securevpn_core_path(image_path: &str, exe_dir_hint: Option<&str>) -> bool {
     let norm = image_path.trim().replace('\\', "/").to_ascii_lowercase();
-    if !(norm.ends_with("/sing-box.exe") || norm.ends_with("/xray.exe")) {
+    if !(norm.ends_with("/sing-box.exe") || norm.ends_with("/xray.exe") || norm.ends_with("/openvpn.exe")) {
         return false;
     }
     if let Some(dir) = exe_dir_hint {
@@ -168,7 +168,7 @@ mod win {
                     let pid = entry.th32ProcessID;
                     if pid > 0 && !exclude_pids.contains(&pid) {
                         let name = exe_name_from_wide(&entry.szExeFile).to_ascii_lowercase();
-                        if name == "sing-box.exe" || name == "xray.exe" {
+                        if name == "sing-box.exe" || name == "xray.exe" || name == "openvpn.exe" {
                             let handle = OpenProcess(
                                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
                                 0,

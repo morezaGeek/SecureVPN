@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, ToSocketAddrs};
+#[cfg(windows)]
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -705,8 +707,9 @@ pub async fn spawn_openconnect(
 
     cmd.stdin(Stdio::piped())
        .stdout(Stdio::piped())
-       .stderr(Stdio::piped())
-       .creation_flags(CREATE_NO_WINDOW);
+       .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
 
     let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn openconnect: {}", e))?;
 

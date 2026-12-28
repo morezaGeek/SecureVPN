@@ -587,6 +587,51 @@ proxy-groups:
  await flush(() => langSelect.props.onChange({ target: { value: 'en' } }));
  assert.equal((globalThis.document.documentElement as any).dir, 'ltr', 'English restores LTR direction');
  await flush(() => app.unmount());
- console.log('PASS: ALL Windows Phases 1-6 verified (Protocols, Parsers, AdBlock, Failover, Fragment, Chaining, KillSwitch, LAN, SplitTunnel, IKEv2, Usage, QR, Encrypted .svpn, Bilingual RTL)')
+ // v2.1.0: OpenVPN (.ovpn + openvpn://) parsing & .svpn backup roundtrip.
+ const sampleOvpn = [
+  'client',
+  'dev tun',
+  'proto udp',
+  'remote vpn.example.org 1194',
+  'script-security 2',
+  'up /bin/evil',
+  'auth-user-pass',
+  '<ca>',
+  '-----BEGIN CERTIFICATE-----',
+  'MIIBTEST',
+  '-----END CERTIFICATE-----',
+  '</ca>',
+ ].join('\n');
+ const parsedOvpnList = parseImportPayload(sampleOvpn, 'Corp OVPN');
+ assert.equal(parsedOvpnList.length, 1, '.ovpn payload parses to 1 OpenVPN profile');
+ const parsedOvpn = parsedOvpnList[0];
+ assert.equal(parsedOvpn.protocol, 'openvpn', '.ovpn text parses as openvpn profile');
+ assert.equal(parsedOvpn.name, 'Corp OVPN');
+ assert.equal(parsedOvpn.config.address, 'vpn.example.org');
+ assert.equal(parsedOvpn.config.port, 1194);
+ assert.equal(parsedOvpn.openvpnConfig?.proto, 'udp');
+ assert.equal(parsedOvpn.openvpnConfig?.requiresAuth, true);
+ assert.ok(parsedOvpn.openvpnConfig?.ovpnContent?.includes('remote vpn.example.org 1194'));
+ const ovpnB64 = Buffer.from(sampleOvpn, 'utf8').toString('base64');
+ const ovpnLink = parseShareLink(`openvpn://alice:p4ss@vpn.example.org:1194/?ovpn=${encodeURIComponent(ovpnB64)}#Office%20OVPN`);
+ assert.equal(ovpnLink?.protocol, 'openvpn', 'openvpn:// URI parses cleanly');
+ assert.equal(ovpnLink?.name, 'Office OVPN');
+ assert.equal(ovpnLink?.username, 'alice');
+ assert.equal(ovpnLink?.password, 'p4ss');
+ assert.equal(ovpnLink?.openvpnConfig?.proto, 'udp');
+ const ovpnProfile = {
+  id: 'ovpn-1',
+  name: parsedOvpn.name,
+  protocol: 'openvpn',
+  serverAddress: parsedOvpn.config.address,
+  port: parsedOvpn.config.port,
+  openvpnConfig: parsedOvpn.openvpnConfig,
+ };
+ const ovpnBackup = await encryptSvpnBackup([ovpnProfile as any], [], 'OvpnPass!99', 10_000);
+ const ovpnRestored = await decryptSvpnBackup(ovpnBackup, 'OvpnPass!99');
+ assert.equal(ovpnRestored.profiles.length, 1);
+ assert.equal(ovpnRestored.profiles[0].protocol, 'openvpn');
+ assert.equal(ovpnRestored.profiles[0].serverAddress, 'vpn.example.org');
+ console.log('PASS: ALL Windows Phases 1-6 + v2.1.0 OpenVPN verified (Protocols, OpenVPN, Parsers, AdBlock, Failover, Fragment, Chaining, KillSwitch, LAN, SplitTunnel, IKEv2, Usage, QR, Encrypted .svpn, Bilingual RTL)')
 }
 run().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1)})

@@ -1,0 +1,22 @@
+[Unit]
+Description=Secure VPN Background Daemon (sing-box, Xray, OpenVPN, OpenConnect, IKEv2)
+Documentation=https://github.com/morezaGeek/SecureVPN
+After=network-online.target systemd-resolved.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/secure-vpnd --socket /run/secure-vpn/daemon.sock --data-dir /var/lib/secure-vpn
+ExecStopPost=/usr/bin/secure-vpnd --cleanup-only
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=secure-vpn
+RuntimeDirectoryMode=0770
+StateDirectory=secure-vpn
+StateDirectoryMode=0770
+Group=securevpn
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_SETGID CAP_SETUID
+
+[Install]
+WantedBy=multi-user.target

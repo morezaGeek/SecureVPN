@@ -16,6 +16,34 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     {
+        version: '2.1.0',
+        date: '2026-12-29',
+        titleEn: 'OpenVPN Support & Full Linux Edition (Debian .deb / RedHat .rpm, Headless & Desktop)',
+        titleFa: 'پشتیبانی کامل OpenVPN و انتشار نسخه جامع لینوکس (دبیان و ردهت — با GUI و بدون GUI)',
+        items: [
+            {
+                tag: 'new',
+                en: 'Full OpenVPN 2.7 support: import .ovpn files or openvpn:// URIs with inline certificates, security directive sanitizer, Management Interface v3 live stats & credentials, WFP/nftables Kill Switch, and Windows Wi-Fi Hotspot sharing.',
+                fa: 'پشتیبانی کامل از OpenVPN 2.7: ایمپورت فایل .ovpn و لینک openvpn:// با گواهی‌های داخلی، فیلتر امنیتی دستورات خطرناک، مدیریت زنده سرعت و احراز هویت با Management v3 و سازگاری کامل با Kill Switch و هات‌اسپات.'
+            },
+            {
+                tag: 'new',
+                en: 'Full Linux Edition for Debian/Ubuntu (.deb) and RedHat/RHEL/Rocky/Alma/Fedora (.rpm) on both amd64/x86_64 and arm64/aarch64.',
+                fa: 'انتشار نسخه کامل لینوکس با پکیج‌های رسمی دبیان/اوبونتو (.deb) و ردهت/راکی/فدورا (.rpm) برای هر دو معماری amd64 و arm64.'
+            },
+            {
+                tag: 'new',
+                en: 'Headless Linux package (secure-vpn-cli): zero GUI dependencies, systemd background daemon (secure-vpnd), scriptable CLI, and interactive terminal UI (ratatui TUI) with full feature parity.',
+                fa: 'پکیج اختصاصی سرورهای بدون گرافیک (secure-vpn-cli): بدون هیچ وابستگی گرافیکی، همراه با سرویس systemd، رابط خط فرمان کامل و داشبورد تعاملی ترمینال (TUI).'
+            },
+            {
+                tag: 'new',
+                en: 'Linux Desktop GUI (secure-vpn-desktop) & automatic SHA-256 verified .deb/.rpm self-updates right from the app, CLI, and TUI.',
+                fa: 'نسخه دسکتاپ لینوکس (secure-vpn-desktop) به همراه قابلیت آپدیت خودکار .deb/.rpm با تایید SHA-256 مستقیماً از داخل برنامه، CLI و TUI.'
+            }
+        ]
+    },
+    {
         version: '2.0.64',
         date: '2026-12-29',
         titleEn: 'Self-Healing WebView2 Crash Recovery & White-Screen Fix (RTSS / Overlays)',

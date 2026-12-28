@@ -189,7 +189,20 @@ async fn download_installer(
 
 #[tauri::command]
 pub async fn app_check_update() -> Result<Option<UpdateInfo>, String> {
-    Ok(latest(&client()?).await?.map(|(info, _)| info))
+    #[cfg(target_os = "linux")]
+    {
+        let cur = env!("CARGO_PKG_VERSION");
+        let cand = securevpn_core::updaters::check_linux_app_update(
+            cur,
+            securevpn_core::updaters::LinuxEdition::Desktop,
+        )
+        .await?;
+        return Ok(cand.map(|c| UpdateInfo { version: c.version }));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(latest(&client()?).await?.map(|(info, _)| info))
+    }
 }
 
 #[tauri::command]
@@ -198,6 +211,66 @@ pub async fn app_install_update(app: AppHandle, update: State<'_, UpdateState>, 
         return Err("An update is already in progress".into());
     }
     let _guard = BusyGuard(&update.busy);
+
+    #[cfg(target_os = "linux")]
+    {
+        let cur = env!("CARGO_PKG_VERSION");
+        let cand = securevpn_core::updaters::check_linux_app_update(
+            cur,
+            securevpn_core::updaters::LinuxEdition::Desktop,
+        )
+        .await?
+        .ok_or("No newer Linux release is available")?;
+        let _ = app.emit("app:updateProgress", Progress { downloaded: 0, total: cand.size, phase: "downloading" });
+        let dir = std::env::temp_dir().join("SecureVPN-updates");
+        let pkg_path = securevpn_core::updaters::download_verified_package(&cand, &dir).await?;
+        let _ = app.emit("app:updateProgress", Progress { downloaded: cand.size, total: cand.size, phase: "installing" });
+        update.installing.store(true, Ordering::SeqCst);
+        let _ = commands::vpn_disconnect(app.clone(), vpn).await;
+
+        let install_res = if unsafe { libc::geteuid() } == 0 {
+            securevpn_core::updaters::install_linux_package(&pkg_path, cand.package_format).map(|_| ())
+        } else {
+            // Non-root Linux desktop: elevate cleanly via pkexec (Polkit)
+            let status = match cand.package_format {
+                securevpn_core::updaters::LinuxPackageFormat::Deb => {
+                    std::process::Command::new("pkexec")
+                        .args(["dpkg", "-i"])
+                        .arg(&pkg_path)
+                        .status()
+                }
+                securevpn_core::updaters::LinuxPackageFormat::Rpm => {
+                    std::process::Command::new("pkexec")
+                        .args(["rpm", "-Uvh", "--replacepkgs"])
+                        .arg(&pkg_path)
+                        .status()
+                }
+            }
+            .map_err(|e| format!("Failed invoking pkexec updater: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("Linux package upgrade failed (exit {:?})", status.code()))
+            }
+        };
+        let _ = std::fs::remove_file(&pkg_path);
+        match install_res {
+            Ok(()) => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+                app.exit(0);
+                return Ok(());
+            }
+            Err(err) => {
+                update.installing.store(false, Ordering::SeqCst);
+                return Err(err);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
     let client = client()?;
     let (info, asset) = latest(&client).await?.ok_or("No newer Windows release is available")?;
     expected_hash(asset.digest.as_deref())?;
@@ -257,6 +330,7 @@ pub async fn app_install_update(app: AppHandle, update: State<'_, UpdateState>, 
             update.installing.store(false, Ordering::SeqCst);
             Err(error)
         }
+    }
     }
 }
 

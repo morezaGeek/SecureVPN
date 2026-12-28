@@ -452,7 +452,7 @@ pub fn enable_app_system_proxy(bypass_list: &str) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = bypass_list;
-        Ok(())
+        securevpn_core::linux_net::enable_linux_system_proxy(APP_PROXY_PORT, true, &[])
     }
 }
 
@@ -524,6 +524,10 @@ pub fn restore_system_proxy() {
         } else {
             println!("[SystemProxy] Cleared leftover app proxy ({})", APP_PROXY_ADDR);
         }
+    }
+    #[cfg(not(windows))]
+    {
+        securevpn_core::linux_net::disable_linux_system_proxy();
     }
 }
 

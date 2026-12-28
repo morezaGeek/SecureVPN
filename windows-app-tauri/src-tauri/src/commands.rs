@@ -23,6 +23,7 @@ pub struct AppState {
     pub lan_fw_active: Arc<AtomicBool>,
     pub openconnect_active: Arc<AtomicBool>,
     pub openconnect_server_ip: Arc<std::sync::Mutex<Option<String>>>,
+    pub openvpn_handle: Mutex<Option<securevpn_core::openvpn::OpenVpnSessionHandle>>,
     pub smart_failover_enabled: Arc<AtomicBool>,
     pub failover_probing: Arc<AtomicBool>,
     pub is_running: Arc<AtomicBool>,
@@ -36,52 +37,75 @@ fn taskkill_pids_sync(pids: &[u32]) {
     if valid.is_empty() {
         return;
     }
-    let mut cmd = hidden_command("taskkill");
-    cmd.args(["/F", "/T"]);
-    for pid in valid {
-        cmd.arg("/PID").arg(pid.to_string());
+    #[cfg(windows)]
+    {
+        let mut cmd = hidden_command("taskkill");
+        cmd.args(["/F", "/T"]);
+        for pid in valid {
+            cmd.arg("/PID").arg(pid.to_string());
+        }
+        let _ = cmd.output();
     }
-    let _ = cmd.output();
+    #[cfg(unix)]
+    {
+        for pid in &valid {
+            unsafe { libc::kill(*pid as libc::pid_t, libc::SIGTERM); }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        for pid in &valid {
+            unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL); }
+        }
+    }
 }
 
 const LAN_FIREWALL_RULE_NAME: &str = "SecureVPN Allow LAN Proxy";
 
 fn remove_lan_firewall_rule_sync() {
-    let _ = hidden_command("netsh")
-        .args([
-            "advfirewall",
-            "firewall",
-            "delete",
-            "rule",
-            &format!("name={LAN_FIREWALL_RULE_NAME}"),
-        ])
-        .output();
+    #[cfg(windows)]
+    {
+        let _ = hidden_command("netsh")
+            .args([
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                &format!("name={LAN_FIREWALL_RULE_NAME}"),
+            ])
+            .output();
+    }
 }
 
 fn add_lan_firewall_rule_sync(port: u16) -> Result<(), String> {
-    remove_lan_firewall_rule_sync();
-    let out = hidden_command("netsh")
-        .args([
-            "advfirewall",
-            "firewall",
-            "add",
-            "rule",
-            &format!("name={LAN_FIREWALL_RULE_NAME}"),
-            "dir=in",
-            "action=allow",
-            "protocol=TCP",
-            &format!("localport={port}"),
-            "profile=private",
-        ])
-        .output()
-        .map_err(|e| format!("Failed to add LAN firewall rule: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "Could not add Windows Firewall rule for Allow LAN (Administrator rights may be required)".into()
-        } else {
-            stderr
-        });
+    #[cfg(windows)]
+    {
+        remove_lan_firewall_rule_sync();
+        let out = hidden_command("netsh")
+            .args([
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                &format!("name={LAN_FIREWALL_RULE_NAME}"),
+                "dir=in",
+                "action=allow",
+                "protocol=TCP",
+                &format!("localport={port}"),
+                "profile=private",
+            ])
+            .output()
+            .map_err(|e| format!("Failed to add LAN firewall rule: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "Could not add Windows Firewall rule for Allow LAN (Administrator rights may be required)".into()
+            } else {
+                stderr
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = port;
     }
     Ok(())
 }
@@ -135,6 +159,12 @@ pub fn shutdown_cleanup_sync(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         state.session.fetch_add(1, Ordering::SeqCst);
         state.is_running.store(false, Ordering::SeqCst);
+        if let Ok(mut ovpn) = state.openvpn_handle.try_lock() {
+            if let Some(h) = ovpn.take() {
+                h.request_stop();
+                h.cleanup_files();
+            }
+        }
         let tracked = kill_tracked_pids_now(&state);
         taskkill_pids_sync(&tracked);
         if let Ok(mut block) = state.ipv6_block.try_lock() {
@@ -152,12 +182,23 @@ pub fn shutdown_cleanup_sync(app: &AppHandle) {
         if state.openconnect_active.swap(false, Ordering::SeqCst) {
             let cached_ip = state.openconnect_server_ip.lock().ok().and_then(|mut g| g.take());
             cleanup_openconnect_routes(cached_ip.as_deref(), Some("SecureVPN"));
-            let _ = hidden_command("taskkill").args(["/F", "/IM", "openconnect.exe"]).output();
+            kill_openconnect_processes_sync();
         }
     }
 }
 
 pub use crate::system_proxy::clear_app_system_proxy;
+
+fn kill_openconnect_processes_sync() {
+    #[cfg(windows)]
+    {
+        let _ = hidden_command("taskkill").args(["/F", "/IM", "openconnect.exe"]).output();
+    }
+    #[cfg(unix)]
+    {
+        let _ = hidden_command("pkill").args(["-x", "openconnect"]).output();
+    }
+}
 
 fn hidden_command(program: &str) -> std::process::Command {
     let mut command = std::process::Command::new(program);
@@ -216,6 +257,11 @@ pub async fn app_close(window: Window, state: State<'_, AppState>) -> Result<(),
     })
     .await;
     clear_app_system_proxy();
+    if let Some(h) = state.openvpn_handle.lock().await.take() {
+        h.request_stop();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        h.cleanup_files();
+    }
     kill_active_pids(&state).await;
     state.is_running.store(false, Ordering::SeqCst);
     state.ipv6_block.lock().await.take();
@@ -239,14 +285,32 @@ pub async fn vpn_get_core_versions(app: AppHandle) -> Result<Value, String> {
         Ok(path) => detect_core_version(&path).await,
         Err(_) => None,
     };
+    let ovpn = match crate::openvpn::resolve_openvpn_binary(&app) {
+        Ok(path) => crate::openvpn::detect_openvpn_version(&path).await,
+        Err(_) => None,
+    };
     Ok(json!({
         "singbox": sb,
-        "xray": xr
+        "xray": xr,
+        "openvpn": ovpn
     }))
 }
 
 pub fn resolve_binary(app: &AppHandle, rel_path: &str) -> Result<PathBuf, String> {
     let mut checked_paths: Vec<PathBuf> = Vec::new();
+
+    // On Linux, transparently map Windows `.exe` names to installed Linux binaries first
+    #[cfg(target_os = "linux")]
+    {
+        let linux_name = PathBuf::from(rel_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(rel_path)
+            .to_string();
+        if let Some(found) = securevpn_core::linux_net::find_linux_binary(&[linux_name.as_str()]) {
+            return Ok(found);
+        }
+    }
 
     // 1. Check relative to current executable
     if let Ok(exe_path) = std::env::current_exe() {
@@ -318,15 +382,24 @@ pub async fn vpn_get_state(state: State<'_, AppState>) -> Result<VpnState, Strin
 
 #[tauri::command]
 pub async fn vpn_is_elevated() -> Result<bool, String> {
-    let output = hidden_command("net")
-        .arg("session")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    #[cfg(windows)]
+    {
+        let output = hidden_command("net")
+            .arg("session")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
 
-    match output {
-        Ok(status) => Ok(status.success()),
-        Err(_) => Ok(false),
+        match output {
+            Ok(status) => Ok(status.success()),
+            Err(_) => Ok(false),
+        }
+    }
+    #[cfg(unix)]
+    {
+        let is_root = unsafe { libc::geteuid() } == 0;
+        let has_daemon = std::path::Path::new(securevpn_core::rpc::DEFAULT_SOCKET_PATH).exists();
+        Ok(is_root || has_daemon)
     }
 }
 
@@ -369,6 +442,11 @@ pub async fn vpn_connect(
     }
 
     // Teardown any existing connection cleanly before starting the new one.
+    if let Some(h) = state.openvpn_handle.lock().await.take() {
+        h.request_stop();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        h.cleanup_files();
+    }
     kill_active_pids(&state).await;
     {
         let exclude = crate::core_process::snapshot_batch_test_pids();
@@ -388,7 +466,7 @@ pub async fn vpn_connect(
         let cached_ip = state.openconnect_server_ip.lock().ok().and_then(|mut g| g.take());
         let _ = tokio::task::spawn_blocking(move || {
             cleanup_openconnect_routes(cached_ip.as_deref(), Some("SecureVPN"));
-            let _ = hidden_command("taskkill").args(["/F", "/IM", "openconnect.exe"]).output();
+            kill_openconnect_processes_sync();
         }).await;
     }
 
@@ -398,6 +476,7 @@ pub async fn vpn_connect(
 
     let protocol = profile.get("protocol").and_then(|v| v.as_str()).unwrap_or("vless");
     let is_ikev2 = protocol == "ikev2";
+    let is_openvpn = protocol == "openvpn";
     let uses_singbox = crate::singbox::is_singbox_protocol(protocol);
     let requested_mode = profile.get("connectionMode").and_then(|v| v.as_str()).unwrap_or("vpn");
     let is_proxy_mode = uses_singbox && requested_mode == "proxy";
@@ -411,7 +490,13 @@ pub async fn vpn_connect(
         .unwrap_or(10808);
 
     if !uses_singbox && requested_mode == "proxy" {
-        let proto_name = if is_ikev2 { "IKEv2" } else { "OpenConnect" };
+        let proto_name = if is_ikev2 {
+            "IKEv2"
+        } else if is_openvpn {
+            "OpenVPN"
+        } else {
+            "OpenConnect"
+        };
         let _ = app.emit("vpn:log", VpnLog {
             level: "info".into(),
             message: format!("{proto_name} requires VPN mode; connecting with VPN adapter"),
@@ -479,6 +564,73 @@ pub async fn vpn_connect(
                 }
             }
             Ok((0, Vec::new(), "Windows Native IKEv2".into(), Some(assigned_ip)))
+        } else if is_openvpn {
+            let ovpn_bin = crate::openvpn::resolve_openvpn_binary(&app)?;
+            let ovpn_ver = crate::openvpn::detect_openvpn_version(&ovpn_bin)
+                .await
+                .unwrap_or_else(|| "2.7".into());
+            let _ = app.emit("vpn:log", VpnLog {
+                level: "info".into(),
+                message: format!("Core: OpenVPN {} (Wintun / Management v3)", ovpn_ver),
+                timestamp: chrono::Utc::now().timestamp_millis() as u64,
+            });
+            let (handle, summary, local_ip) = crate::openvpn::start_openvpn_tunnel(
+                app.clone(),
+                ovpn_bin.clone(),
+                &profile,
+                state.is_running.clone(),
+                state.vpn_state.clone(),
+                state.session.clone(),
+                session,
+            )
+            .await?;
+            let ovpn_pid = handle.pid;
+            crate::core_process::assign_pid_to_core_job(ovpn_pid);
+            *state.openvpn_handle.lock().await = Some(handle);
+
+            if kill_switch_requested {
+                let mut allowed_ips = Vec::new();
+                let resolved = resolve_hostname_to_ip(&summary.remote_host).await;
+                if let Ok(ip) = resolved.parse::<std::net::IpAddr>() {
+                    allowed_ips.push(ip);
+                }
+                let mut allowed_locals = Vec::new();
+                if let Some(ref lip) = local_ip {
+                    if let Ok(v4) = lip.parse::<std::net::Ipv4Addr>() {
+                        allowed_locals.push(v4);
+                    }
+                }
+                let ks_cfg = crate::kill_switch::KillSwitchConfig {
+                    allow_lan: profile.get("bypassPrivateIps").and_then(Value::as_bool).unwrap_or(true),
+                    allow_ikev2: false,
+                    allowed_local_ipv4s: allowed_locals,
+                    allowed_server_ips: allowed_ips,
+                    allowed_app_paths: vec![ovpn_bin],
+                };
+                match crate::kill_switch::WfpKillSwitch::install(&ks_cfg) {
+                    Ok(ks) => {
+                        *state.kill_switch.lock().await = Some(ks);
+                        let _ = app.emit("vpn:log", VpnLog {
+                            level: "info".into(),
+                            message: "Dynamic WFP Kill Switch active (OpenVPN tunnel protected)".into(),
+                            timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                        });
+                    }
+                    Err(err) => {
+                        if let Some(h) = state.openvpn_handle.lock().await.take() {
+                            h.request_stop();
+                            h.cleanup_files();
+                        }
+                        return Err(format!("Kill Switch requires Administrator rights: {err}"));
+                    }
+                }
+            }
+            Ok((
+                ovpn_pid,
+                vec![ovpn_pid],
+                format!("OpenVPN {} ({})", ovpn_ver, summary.proto.to_uppercase()),
+                local_ip,
+            ))
         } else if uses_singbox {
             let failover_requested = profile.get("autoFailover").and_then(Value::as_bool).unwrap_or(false)
                 && profile.get("failoverProfiles").and_then(Value::as_array).map(|a| a.len() >= 2).unwrap_or(false);
@@ -1219,7 +1371,12 @@ pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Resul
     state.failover_probing.store(false, Ordering::SeqCst);
     clear_app_system_proxy();
 
-    // 2. Kill running core processes IMMEDIATELY (off the async executor, without waiting on DNS/routes!).
+    // 2. Gracefully stop OpenVPN via Management SIGTERM if active, then kill remaining core processes.
+    if let Some(h) = state.openvpn_handle.lock().await.take() {
+        h.request_stop();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        h.cleanup_files();
+    }
     let immediate_tracked = kill_tracked_pids_now(&state);
     if !immediate_tracked.is_empty() {
         let _ = tokio::task::spawn_blocking(move || taskkill_pids_sync(&immediate_tracked)).await;
@@ -1250,7 +1407,7 @@ pub async fn vpn_disconnect(app: AppHandle, state: State<'_, AppState>) -> Resul
             }
             if need_openconnect {
                 cleanup_openconnect_routes(cached_oc_ip.as_deref(), Some("SecureVPN"));
-                let _ = hidden_command("taskkill").args(["/F", "/IM", "openconnect.exe"]).output();
+                kill_openconnect_processes_sync();
             }
         })
         .await;
@@ -2122,34 +2279,60 @@ mod original_ip_tests {
 #[tauri::command]
 pub async fn list_running_apps() -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(|| {
-        let output = hidden_command("tasklist")
-            .args(["/FO", "CSV", "/NH"])
-            .output()
-            .map_err(|e| format!("Failed to list processes: {e}"))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let ignored = [
-            "system", "system idle process", "registry", "memory compression",
-            "svchost.exe", "csrss.exe", "smss.exe", "wininit.exe", "services.exe",
-            "lsass.exe", "winlogon.exe", "fontdrvhost.exe", "dwm.exe", "conhost.exe",
-            "tasklist.exe", "sing-box.exe", "xray.exe", "openconnect.exe", "secure-vpn.exe",
-        ];
-        let mut apps: Vec<String> = Vec::new();
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if !trimmed.starts_with('"') { continue; }
-            if let Some(end_quote) = trimmed[1..].find('"') {
-                let name = trimmed[1..1 + end_quote].trim();
-                let lower = name.to_ascii_lowercase();
-                if lower.ends_with(".exe")
-                    && !ignored.contains(&lower.as_str())
-                    && !apps.iter().any(|a| a.eq_ignore_ascii_case(name))
-                {
-                    apps.push(name.to_string());
+        #[cfg(windows)]
+        {
+            let output = hidden_command("tasklist")
+                .args(["/FO", "CSV", "/NH"])
+                .output()
+                .map_err(|e| format!("Failed to list processes: {e}"))?;
+            let text = String::from_utf8_lossy(&output.stdout);
+            let ignored = [
+                "system", "system idle process", "registry", "memory compression",
+                "svchost.exe", "csrss.exe", "smss.exe", "wininit.exe", "services.exe",
+                "lsass.exe", "winlogon.exe", "fontdrvhost.exe", "dwm.exe", "conhost.exe",
+                "tasklist.exe", "sing-box.exe", "xray.exe", "openconnect.exe", "openvpn.exe", "secure-vpn.exe",
+            ];
+            let mut apps: Vec<String> = Vec::new();
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if !trimmed.starts_with('"') { continue; }
+                if let Some(end_quote) = trimmed[1..].find('"') {
+                    let name = trimmed[1..1 + end_quote].trim();
+                    let lower = name.to_ascii_lowercase();
+                    if lower.ends_with(".exe")
+                        && !ignored.contains(&lower.as_str())
+                        && !apps.iter().any(|a| a.eq_ignore_ascii_case(name))
+                    {
+                        apps.push(name.to_string());
+                    }
                 }
             }
+            apps.sort_by_key(|a| a.to_ascii_lowercase());
+            Ok(apps)
         }
-        apps.sort_by_key(|a| a.to_ascii_lowercase());
-        Ok(apps)
+        #[cfg(not(windows))]
+        {
+            let ignored = ["systemd", "kthreadd", "sing-box", "xray", "openvpn", "openconnect", "secure-vpn", "secure-vpnd", "secure-vpn-desktop"];
+            let mut apps: Vec<String> = Vec::new();
+            if let Ok(entries) = std::fs::read_dir("/proc") {
+                for entry in entries.flatten() {
+                    if !entry.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                        continue;
+                    }
+                    if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+                        let name = comm.trim();
+                        if !name.is_empty()
+                            && !ignored.contains(&name)
+                            && !apps.iter().any(|a| a == name)
+                        {
+                            apps.push(name.to_string());
+                        }
+                    }
+                }
+            }
+            apps.sort_by_key(|a| a.to_ascii_lowercase());
+            Ok(apps)
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2170,21 +2353,38 @@ pub async fn get_local_lan_ips() -> Result<Vec<String>, String> {
                 }
             }
         }
-        // Supplement with PowerShell Get-NetIPAddress for private LAN interfaces
-        if let Ok(out) = hidden_command("powershell.exe")
-            .args([
-                "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
-                "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -notlike '*Loopback*' -and $_.InterfaceAlias -notlike '*SecureVPN*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' } | Select-Object -ExpandProperty IPAddress"
-            ])
-            .output()
+        #[cfg(windows)]
         {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                let trimmed = line.trim();
-                if let Ok(v4) = trimmed.parse::<std::net::Ipv4Addr>() {
-                    if !v4.is_loopback() && !v4.is_unspecified() && v4.octets()[0..2] != [172, 19] {
-                        let s = v4.to_string();
-                        if !ips.contains(&s) {
-                            ips.push(s);
+            if let Ok(out) = hidden_command("powershell.exe")
+                .args([
+                    "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+                    "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -notlike '*Loopback*' -and $_.InterfaceAlias -notlike '*SecureVPN*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' } | Select-Object -ExpandProperty IPAddress"
+                ])
+                .output()
+            {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let trimmed = line.trim();
+                    if let Ok(v4) = trimmed.parse::<std::net::Ipv4Addr>() {
+                        if !v4.is_loopback() && !v4.is_unspecified() && v4.octets()[0..2] != [172, 19] {
+                            let s = v4.to_string();
+                            if !ips.contains(&s) {
+                                ips.push(s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(out) = hidden_command("hostname").arg("-I").output() {
+                for tok in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+                    if let Ok(v4) = tok.parse::<std::net::Ipv4Addr>() {
+                        if !v4.is_loopback() && !v4.is_unspecified() && v4.octets()[0..2] != [172, 19] {
+                            let s = v4.to_string();
+                            if !ips.contains(&s) {
+                                ips.push(s);
+                            }
                         }
                     }
                 }

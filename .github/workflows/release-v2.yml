@@ -1,0 +1,336 @@
+name: Build & Test Secure VPN (Linux Debian/RedHat + OpenVPN Windows Runtime)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'crates/**'
+      - 'linux-cli/**'
+      - 'windows-app-tauri/**'
+      - 'scripts/**'
+      - '.github/workflows/release-v2.yml'
+  workflow_dispatch:
+
+env:
+  VERSION: "2.1.0"
+  SINGBOX_TAG: "v1.14.11-lx.62"
+  SINGBOX_VER: "1.14.11-lx.62"
+  XRAY_TAG: "v26.12.22"
+  OPENVPN_MSI_URL: "https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi"
+  OPENVPN_MSI_SHA256: "77b20c83628280422ca04d8979ff61e5871592283231b258eec63afd1e8f3bc3"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Build Linux Headless CLI + TUI + systemd daemon (.deb & .rpm, amd64 & arm64)
+  #    Compiled statically with musl -> works across ALL Debian/Ubuntu/RHEL/Rocky/Fedora versions!
+  # ---------------------------------------------------------------------------
+  linux-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            musl_target: x86_64-unknown-linux-musl
+            deb_arch: amd64
+            rpm_arch: x86_64
+            sb_arch: amd64
+            xray_asset: Xray-linux-64.zip
+          - runner: ubuntu-24.04-arm
+            musl_target: aarch64-unknown-linux-musl
+            deb_arch: arm64
+            rpm_arch: aarch64
+            sb_arch: arm64
+            xray_asset: Xray-linux-arm64-v8a.zip
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install musl toolchain & packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools curl unzip tar xz-utils rpm dpkg-dev
+
+      - name: Setup Rust & musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.musl_target }}
+
+      - name: Install cargo-deb & cargo-generate-rpm
+        run: |
+          cargo install cargo-deb --locked
+          cargo install cargo-generate-rpm --locked
+
+      - name: Run securevpn-core & linux-cli unit tests
+        run: |
+          cargo test --manifest-path crates/securevpn-core/Cargo.toml
+          cargo test --manifest-path linux-cli/Cargo.toml
+
+      - name: Download & verify official Linux sing-box-lx & Xray-core + bundled Iran GEO rules
+        run: |
+          mkdir -p linux-cli/packaging/assets/rules
+          cp -a windows-app-tauri/resources/rules/* linux-cli/packaging/assets/rules/
+
+          # sing-box-lx
+          SB_ARCHIVE="sing-box-${SINGBOX_VER}-linux-${{ matrix.sb_arch }}.tar.gz"
+          curl -fsSL "https://github.com/Leadaxe/sing-box-lx/releases/download/${SINGBOX_TAG}/${SB_ARCHIVE}" -o /tmp/sing-box.tar.gz
+          curl -fsSL "https://github.com/Leadaxe/sing-box-lx/releases/download/${SINGBOX_TAG}/SHA256SUMS" -o /tmp/SB_SHA256SUMS
+          EXPECTED_SB="$(grep " ${SB_ARCHIVE}$" /tmp/SB_SHA256SUMS | awk '{print $1}')"
+          echo "${EXPECTED_SB}  /tmp/sing-box.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/sing-box.tar.gz -C /tmp
+          cp "/tmp/sing-box-${SINGBOX_VER}-linux-${{ matrix.sb_arch }}/sing-box" linux-cli/packaging/assets/sing-box
+          chmod 755 linux-cli/packaging/assets/sing-box
+          linux-cli/packaging/assets/sing-box version
+
+          # Xray-core
+          curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${XRAY_TAG}/${{ matrix.xray_asset }}" -o /tmp/xray.zip
+          curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${XRAY_TAG}/${{ matrix.xray_asset }}.dgst" -o /tmp/xray.dgst
+          EXPECTED_XR="$(grep -E '^SHA2-256=' /tmp/xray.dgst | head -n1 | cut -d= -f2 | tr -d '[:space:]')"
+          echo "${EXPECTED_XR}  /tmp/xray.zip" | sha256sum -c -
+          unzip -o -j /tmp/xray.zip xray -d linux-cli/packaging/assets/
+          chmod 755 linux-cli/packaging/assets/xray
+          linux-cli/packaging/assets/xray version
+
+      - name: Normalize maintainer script line endings & permissions
+        run: |
+          sed -i 's/\r$//' linux-cli/packaging/debian/postinst linux-cli/packaging/debian/prerm linux-cli/packaging/systemd/secure-vpn.service
+          chmod 755 linux-cli/packaging/debian/postinst linux-cli/packaging/debian/prerm
+
+      - name: Build static musl secure-vpn & secure-vpnd binaries
+        working-directory: linux-cli
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release --target ${{ matrix.musl_target }} --bins
+          strip "target/${{ matrix.musl_target }}/release/secure-vpn" "target/${{ matrix.musl_target }}/release/secure-vpnd" || true
+          mkdir -p target/release dist
+          cp "target/${{ matrix.musl_target }}/release/secure-vpn" target/release/secure-vpn
+          cp "target/${{ matrix.musl_target }}/release/secure-vpnd" target/release/secure-vpnd
+          ldd target/release/secure-vpn || true
+
+      - name: Package .deb and .rpm
+        working-directory: linux-cli
+        run: |
+          cargo deb --no-build --target ${{ matrix.musl_target }} --output "dist/secure-vpn-cli_${VERSION}_${{ matrix.deb_arch }}.deb"
+          cargo generate-rpm --target ${{ matrix.musl_target }} --arch ${{ matrix.rpm_arch }} --output "dist/secure-vpn-cli-${VERSION}-1.${{ matrix.rpm_arch }}.rpm"
+          dpkg-deb --info "dist/secure-vpn-cli_${VERSION}_${{ matrix.deb_arch }}.deb"
+          rpm -qip "dist/secure-vpn-cli-${VERSION}-1.${{ matrix.rpm_arch }}.rpm"
+          ls -lh dist/
+
+      - name: Upload Linux CLI packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-cli-${{ matrix.deb_arch }}
+          path: linux-cli/dist/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 2. Build Linux Desktop GUI (Tauri v2 .deb & .rpm, amd64 & arm64)
+  #    Both built inside ubuntu:22.04 (glibc 2.35 + webkit2gtk-4.1) for widest distro compatibility
+  # ---------------------------------------------------------------------------
+  linux-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            deb_arch: amd64
+            rpm_arch: x86_64
+          - runner: ubuntu-24.04-arm
+            deb_arch: arm64
+            rpm_arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:22.04
+    steps:
+      - name: Install build dependencies (GTK3, WebKitGTK 4.1, Node 20, Rust, rpm)
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq curl git build-essential pkg-config libssl-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf rpm ca-certificates file
+          curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+          apt-get install -y -qq nodejs
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+
+      - name: Install frontend dependencies & verify TypeScript + workflow tests
+        working-directory: windows-app-tauri
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run test:workflows
+
+      - name: Run Linux Rust unit tests in src-tauri
+        working-directory: windows-app-tauri/src-tauri
+        run: |
+          cargo test --lib
+
+      - name: Build Tauri Linux Desktop .deb & .rpm
+        working-directory: windows-app-tauri
+        run: |
+          npx tauri build --bundles deb,rpm
+          mkdir -p linux-dist
+          DEB_SRC="$(ls src-tauri/target/release/bundle/deb/*.deb | head -n1)"
+          RPM_SRC="$(ls src-tauri/target/release/bundle/rpm/*.rpm | head -n1)"
+          cp "$DEB_SRC" "linux-dist/secure-vpn-desktop_${VERSION}_${{ matrix.deb_arch }}.deb"
+          cp "$RPM_SRC" "linux-dist/secure-vpn-desktop-${VERSION}-1.${{ matrix.rpm_arch }}.rpm"
+          dpkg-deb --info "linux-dist/secure-vpn-desktop_${VERSION}_${{ matrix.deb_arch }}.deb"
+          rpm -qip "linux-dist/secure-vpn-desktop-${VERSION}-1.${{ matrix.rpm_arch }}.rpm"
+          ls -lh linux-dist/
+
+      - name: Upload Linux Desktop packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-${{ matrix.deb_arch }}
+          path: windows-app-tauri/linux-dist/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 3. REAL Multi-Distro Container E2E Tests (Debian 12 & Rocky Linux 9 Headless)
+  #    Tests LIVE OpenVPN TUN tunnel + Ping + >BYTECOUNT + Sanitizer + nftables Kill Switch
+  #    + sing-box 18 Iran GEO rules + .svpn Backup + Mock Self-Update + SHA-256 Tamper + TUI PTY!
+  # ---------------------------------------------------------------------------
+  e2e-headless:
+    needs: [ linux-cli ]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian-12
+            image: debian:12-slim
+            fmt: deb
+            pkg_glob: "secure-vpn-cli_*_amd64.deb"
+          - distro: rocky-9
+            image: rockylinux:9
+            fmt: rpm
+            pkg_glob: "secure-vpn-cli-*-1.x86_64.rpm"
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-cli-amd64
+          path: pkgs
+
+      - name: Run full E2E suite inside ${{ matrix.image }} with /dev/net/tun & NET_ADMIN
+        run: |
+          sed -i 's/\r$//' scripts/test-linux-container.sh
+          chmod +x scripts/test-linux-container.sh
+          PKG_FILE="$(ls pkgs/${{ matrix.pkg_glob }} | head -n1)"
+          echo "Testing package $PKG_FILE inside ${{ matrix.image }}"
+          docker run --rm \
+            --cap-add=NET_ADMIN \
+            --device=/dev/net/tun \
+            -v "$PWD:/work:ro" \
+            -w /work \
+            "${{ matrix.image }}" \
+            bash /work/scripts/test-linux-container.sh "${{ matrix.fmt }}" "/work/${PKG_FILE}"
+
+  # ---------------------------------------------------------------------------
+  # 4. REAL Desktop GUI Package Install & xvfb-run Launch Smoke Tests (Ubuntu 24.04 & Fedora 41)
+  # ---------------------------------------------------------------------------
+  e2e-desktop:
+    needs: [ linux-cli, linux-desktop ]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu-24.04
+            image: ubuntu:24.04
+            fmt: deb
+          - distro: fedora-41
+            image: fedora:41
+            fmt: rpm
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-cli-amd64
+          path: pkgs
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-desktop-amd64
+          path: pkgs
+
+      - name: Install CLI + Desktop packages & launch GUI under xvfb-run on ${{ matrix.image }}
+        run: |
+          if [ "${{ matrix.fmt }}" = "deb" ]; then
+            docker run --rm -v "$PWD/pkgs:/pkgs:ro" "${{ matrix.image }}" bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq xvfb dbus-x11 /pkgs/secure-vpn-cli_*_amd64.deb /pkgs/secure-vpn-desktop_*_amd64.deb
+              test -x /usr/bin/secure-vpn
+              test -x /usr/bin/secure-vpnd
+              test -x /usr/bin/secure-vpn-desktop
+              secure-vpn version
+              set +e
+              WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 timeout 6s xvfb-run -a /usr/bin/secure-vpn-desktop
+              RC=$?
+              echo "Desktop xvfb launch exit code: $RC (124=timeout means stayed alive cleanly)"
+              test "$RC" -eq 124 -o "$RC" -eq 0
+            '
+          else
+            docker run --rm -v "$PWD/pkgs:/pkgs:ro" "${{ matrix.image }}" bash -euo pipefail -c '
+              dnf install -y -q --nogpgcheck xorg-x11-server-Xvfb dbus-x11 /pkgs/secure-vpn-cli-*-1.x86_64.rpm /pkgs/secure-vpn-desktop-*-1.x86_64.rpm
+              test -x /usr/bin/secure-vpn
+              test -x /usr/bin/secure-vpnd
+              test -x /usr/bin/secure-vpn-desktop
+              secure-vpn version
+              set +e
+              WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 timeout 6s xvfb-run -a /usr/bin/secure-vpn-desktop
+              RC=$?
+              echo "Desktop xvfb launch exit code: $RC (124=timeout means stayed alive cleanly)"
+              test "$RC" -eq 124 -o "$RC" -eq 0
+            '
+          fi
+
+  # ---------------------------------------------------------------------------
+  # 5. Fetch & Cryptographically Verify Official OpenVPN 2.7.10 Windows Runtime
+  #    Verifies exact Microsoft Winget SHA-256 & smoke-tests openvpn.exe --version
+  # ---------------------------------------------------------------------------
+  fetch-openvpn-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Download & SHA-256 verify official OpenVPN 2.7.10 MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $env:RUNNER_TEMP 'OpenVPN-2.7.10-I001-amd64.msi'
+          curl.exe -fsSL --retry 3 $env:OPENVPN_MSI_URL -o $msi
+          $actual = (Get-FileHash -Path $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Downloaded MSI SHA-256: $actual"
+          if ($actual -ne $env:OPENVPN_MSI_SHA256) {
+            throw "OpenVPN MSI SHA-256 mismatch! Expected $($env:OPENVPN_MSI_SHA256), got $actual"
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'ovpn-extract'
+          Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$extract`"" -Wait -NoNewWindow
+          $out = Join-Path $env:RUNNER_TEMP 'openvpn-runtime'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $binDir = Get-ChildItem -Path $extract -Recurse -Filter 'openvpn.exe' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
+          if (-not $binDir) { throw "openvpn.exe not found after MSI extraction" }
+          Write-Host "Found openvpn.exe in $binDir"
+          # Copy openvpn.exe and required runtime DLLs (OpenSSL 3, libcrypto, libssl, libpkcs11, liblzo2, lz4, wintun, vcruntime)
+          Copy-Item (Join-Path $binDir 'openvpn.exe') $out
+          Get-ChildItem -Path $binDir -Filter '*.dll' | Copy-Item -Destination $out
+          # Also check for wintun.dll anywhere in the extracted tree if not in binDir
+          if (-not (Test-Path (Join-Path $out 'wintun.dll'))) {
+            $wt = Get-ChildItem -Path $extract -Recurse -Filter 'wintun.dll' | Select-Object -First 1
+            if ($wt) { Copy-Item $wt.FullName $out }
+          }
+          Get-ChildItem $out | Format-Table Name, Length
+          & (Join-Path $out 'openvpn.exe') --version
+          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1) {
+            throw "openvpn.exe --version failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload verified OpenVPN 2.7.10 Windows runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: openvpn-2.7.10-windows-amd64
+          path: ${{ runner.temp }}/openvpn-runtime/*
+          if-no-files-found: error

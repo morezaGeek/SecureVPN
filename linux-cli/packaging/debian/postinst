@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+getent group securevpn >/dev/null 2>&1 || groupadd --system securevpn
+mkdir -p /var/lib/secure-vpn /run/secure-vpn
+chown root:securevpn /var/lib/secure-vpn /run/secure-vpn
+chmod 0770 /var/lib/secure-vpn /run/secure-vpn
+
+if [ -n "${SUDO_USER:-}" ] && id "$SUDO_USER" >/dev/null 2>&1; then
+    usermod -aG securevpn "$SUDO_USER" 2>/dev/null || true
+fi
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload 2>/dev/null || true
+    if systemctl is-active --quiet secure-vpn.service 2>/dev/null; then
+        systemctl restart secure-vpn.service 2>/dev/null || true
+    else
+        systemctl enable --now secure-vpn.service 2>/dev/null || true
+    fi
+fi
+
+exit 0

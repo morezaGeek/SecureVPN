@@ -32,6 +32,7 @@ sfa_extracted/
 temp_*/
 dex2jar/
 libbox_aar/
+linux-cli/packaging/assets/
 
 # Node & Rust artifacts
 **/node_modules/

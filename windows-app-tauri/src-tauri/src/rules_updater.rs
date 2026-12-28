@@ -215,12 +215,32 @@ pub fn user_rules_dir(app: Option<&AppHandle>) -> Option<PathBuf> {
             return Some(local_dir.join("rules"));
         }
     }
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .map(|base| base.join("SecureVPN").join("rules"))
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|base| base.join("SecureVPN").join("rules"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|base| base.join(".local/share/secure-vpn/rules"))
+    }
 }
 
 pub fn bundled_rules_dir(app: Option<&AppHandle>) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        for p in [
+            PathBuf::from("/usr/share/secure-vpn/rules"),
+            PathBuf::from("/var/lib/secure-vpn/rules"),
+        ] {
+            if dir_has_complete_valid_rules(&p) {
+                return Some(p);
+            }
+        }
+    }
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
             let candidates = [

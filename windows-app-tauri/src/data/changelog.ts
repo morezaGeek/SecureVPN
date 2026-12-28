@@ -16,6 +16,29 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     {
+        version: '2.0.64',
+        date: '2026-12-29',
+        titleEn: 'Self-Healing WebView2 Crash Recovery & White-Screen Fix (RTSS / Overlays)',
+        titleFa: 'رفع کامل باگ صفحه سفید و بازیابی خودکار WebView2 (تداخل RTSS و Overlayها)',
+        items: [
+            {
+                tag: 'fixed',
+                en: 'Fixed white screen after installation caused by third-party GPU overlay hooks (such as RivaTuner Statistics Server / MSI Afterburner RTSSHooks64.dll) crashing msedgewebview2.exe.',
+                fa: 'رفع کامل باگ سفید شدن صفحه پس از نصب که در اثر کرش کردن msedgewebview2.exe توسط هک‌های Overlay (مانند RTSS / MSI Afterburner) رخ می‌داد.'
+            },
+            {
+                tag: 'new',
+                en: 'Added native WebView2 ProcessFailed self-healing recovery: if the browser or renderer subprocess ever crashes, Secure VPN automatically recreates the UI window without dropping your active VPN tunnel or Hotspot.',
+                fa: 'افزودن سیستم بازیابی خودکار WebView2 (ProcessFailed): در صورت کرش ناگهانی مرورگر داخلی، پنجره برنامه خودکار بازسازی می‌شود بدون آنکه اتصال VPN یا هات‌اسپات قطع شود.'
+            },
+            {
+                tag: 'improved',
+                en: 'Setup now cleanly tears down its own WebView2 before launching Secure VPN, added a native dark #0B0F1A window background, React ErrorBoundary fallback, and a "Reload Window" action in the system tray menu.',
+                fa: 'بستن کامل WebView2 نصاب پیش از اجرای برنامه، تنظیم پس‌زمینه بومی تیره برای پنجره، افزودن ErrorBoundary و اضافه شدن گزینه «Reload Window» در منوی سینی ساعت.'
+            }
+        ]
+    },
+    {
         version: '2.0.63',
         date: '2026-12-29',
         titleEn: 'Custom Frameless Installer, Silent In-App Updates, Tray-Only Minimize & Changelog',

@@ -1949,6 +1949,8 @@ pub async fn tray_update_menu(
 
     let show_item = MenuItem::with_id(&app, "show", "Show Secure VPN", true, None::<&str>)
         .map_err(|e| e.to_string())?;
+    let reload_item = MenuItem::with_id(&app, "reload_window", "Reload Window", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
     let quit_item = MenuItem::with_id(&app, "quit", "Quit", true, None::<&str>)
         .map_err(|e| e.to_string())?;
 
@@ -1959,6 +1961,7 @@ pub async fn tray_update_menu(
         &connect_submenu,
         &sep2,
         &show_item,
+        &reload_item,
         &quit_item,
     ];
 

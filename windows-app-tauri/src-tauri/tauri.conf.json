@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Secure VPN",
-  "version": "2.0.63",
+  "version": "2.0.64",
   "identifier": "com.securevpn.windows",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -21,7 +21,8 @@
         "fullscreen": false,
         "decorations": false,
         "transparent": false,
-        "shadow": true
+        "shadow": true,
+        "backgroundColor": "#0B0F1A"
       }
     ],
     "security": {

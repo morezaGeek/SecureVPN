@@ -359,6 +359,8 @@ fn main() {
     let mut revealed = false;
     let mut installing = false;
     let is_preview = preview_mode.is_some();
+    let mut webview_slot = Some(webview);
+    let mut window_slot = Some(window);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -375,8 +377,10 @@ fn main() {
             Event::UserEvent(UserEvent::RevealFallback) => {
                 if !revealed {
                     revealed = true;
-                    window.set_visible(true);
-                    window.set_focus();
+                    if let Some(w) = window_slot.as_ref() {
+                        w.set_visible(true);
+                        w.set_focus();
+                    }
                 }
             }
             Event::UserEvent(UserEvent::Ipc(raw)) => {
@@ -385,15 +389,21 @@ fn main() {
                         IpcCommand::Ready => {
                             if !revealed {
                                 revealed = true;
-                                window.set_visible(true);
-                                window.set_focus();
+                                if let Some(w) = window_slot.as_ref() {
+                                    w.set_visible(true);
+                                    w.set_focus();
+                                }
                             }
                         }
                         IpcCommand::Drag => {
-                            let _ = window.drag_window();
+                            if let Some(w) = window_slot.as_ref() {
+                                let _ = w.drag_window();
+                            }
                         }
                         IpcCommand::Minimize => {
-                            window.set_minimized(true);
+                            if let Some(w) = window_slot.as_ref() {
+                                w.set_minimized(true);
+                            }
                         }
                         IpcCommand::Close => {
                             if !installing {
@@ -402,8 +412,10 @@ fn main() {
                         }
                         IpcCommand::Browse { current_dir } => {
                             let mut dlg = rfd::FileDialog::new()
-                                .set_title("Choose Secure VPN install folder")
-                                .set_parent(&window);
+                                .set_title("Choose Secure VPN install folder");
+                            if let Some(w) = window_slot.as_ref() {
+                                dlg = dlg.set_parent(w);
+                            }
                             let cur = PathBuf::from(&current_dir);
                             if cur.exists() {
                                 dlg = dlg.set_directory(&cur);
@@ -417,9 +429,11 @@ fn main() {
                                 let json_dir =
                                     serde_json::to_string(&normalized.to_string_lossy().as_ref())
                                         .unwrap_or_else(|_| "\"\"".into());
-                                let _ = webview.evaluate_script(&format!(
-                                    "window.__onFolderPicked({json_dir});"
-                                ));
+                                if let Some(wv) = webview_slot.as_ref() {
+                                    let _ = wv.evaluate_script(&format!(
+                                        "window.__onFolderPicked({json_dir});"
+                                    ));
+                                }
                             }
                         }
                         IpcCommand::Install {
@@ -445,7 +459,16 @@ fn main() {
                             );
                         }
                         IpcCommand::Launch { install_dir } => {
+                            // Tear down Setup's own WebView2 cleanly BEFORE launching Secure VPN
+                            // so GPU overlay hooks (e.g. RTSS/MSI Afterburner) never race between
+                            // two overlapping msedgewebview2.exe instances.
+                            if let Some(w) = window_slot.as_ref() {
+                                w.set_visible(false);
+                            }
+                            webview_slot.take();
+                            window_slot.take();
                             if !is_preview {
+                                thread::sleep(Duration::from_millis(250));
                                 let _ = launch_installed_app(&install_dir);
                             }
                             *control_flow = ControlFlow::Exit;
@@ -455,9 +478,11 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Progress { percent, stage }) => {
                 let stage_json = serde_json::to_string(&stage).unwrap_or_else(|_| "\"\"".into());
-                let _ = webview.evaluate_script(&format!(
-                    "window.__onInstallProgress({percent}, {stage_json});"
-                ));
+                if let Some(wv) = webview_slot.as_ref() {
+                    let _ = wv.evaluate_script(&format!(
+                        "window.__onInstallProgress({percent}, {stage_json});"
+                    ));
+                }
             }
             Event::UserEvent(UserEvent::Complete {
                 install_dir,
@@ -468,14 +493,18 @@ fn main() {
                     serde_json::to_string(&install_dir).unwrap_or_else(|_| "\"\"".into());
                 let mode_json =
                     serde_json::to_string(&mode_label).unwrap_or_else(|_| "\"\"".into());
-                let _ = webview.evaluate_script(&format!(
-                    "window.__onInstallComplete({dir_json}, {mode_json});"
-                ));
+                if let Some(wv) = webview_slot.as_ref() {
+                    let _ = wv.evaluate_script(&format!(
+                        "window.__onInstallComplete({dir_json}, {mode_json});"
+                    ));
+                }
             }
             Event::UserEvent(UserEvent::Failed(message)) => {
                 installing = false;
                 let err_json = serde_json::to_string(&message).unwrap_or_else(|_| "\"\"".into());
-                let _ = webview.evaluate_script(&format!("window.__onInstallError({err_json});"));
+                if let Some(wv) = webview_slot.as_ref() {
+                    let _ = wv.evaluate_script(&format!("window.__onInstallError({err_json});"));
+                }
             }
             _ => {}
         }

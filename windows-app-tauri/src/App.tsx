@@ -14,6 +14,7 @@ import { UpdateProvider, useUpdates } from './context/UpdateContext'
 import UpdateButton from './components/UpdateButton'
 import SidebarConnectButton from './components/SidebarConnectButton'
 import OpenConnectGroupDialog from './components/OpenConnectGroupDialog'
+import ErrorBoundary from './components/ErrorBoundary'
 import packageJson from '../package.json'
 
 type Screen = 'home' | 'profiles' | 'usage' | 'hotspot' | 'settings' | 'logs' | 'changelog'
@@ -186,16 +187,18 @@ function AppShell() {
 
 function App() {
     return (
-        <LanguageProvider>
-            <ThemeProvider>
-                <VpnProvider>
-                    <UpdateProvider>
-                        <AppShell />
-                        <OpenConnectGroupDialog />
-                    </UpdateProvider>
-                </VpnProvider>
-            </ThemeProvider>
-        </LanguageProvider>
+        <ErrorBoundary>
+            <LanguageProvider>
+                <ThemeProvider>
+                    <VpnProvider>
+                        <UpdateProvider>
+                            <AppShell />
+                            <OpenConnectGroupDialog />
+                        </UpdateProvider>
+                    </VpnProvider>
+                </ThemeProvider>
+            </LanguageProvider>
+        </ErrorBoundary>
     )
 }
 

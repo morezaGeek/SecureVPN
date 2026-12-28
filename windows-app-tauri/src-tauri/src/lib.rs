@@ -16,6 +16,7 @@ mod usage_history;
 mod singbox;
 mod state;
 mod updater;
+mod webview_recovery;
 mod xray;
 
 use std::sync::atomic::AtomicBool;
@@ -73,7 +74,12 @@ pub fn run() {
         .manage(rules_updater::RulesUpdateState::default())
         .manage(hotspot::HotspotManager::default())
         .manage(commands::PingTestState::default())
+        .manage(webview_recovery::WebViewRecoveryState::default())
         .setup(|app| {
+            // Attach Windows WebView2 ProcessFailed self-healing handler to main window
+            if let Some(main_win) = app.get_webview_window("main") {
+                webview_recovery::attach_webview_crash_recovery(app.handle(), &main_win);
+            }
             // Restore original Windows proxy settings on startup (clean recovery after crash/power loss)
             crate::system_proxy::restore_system_proxy();
             // Terminate any orphaned Secure VPN sing-box/xray left behind by an installer kill or crash
@@ -100,6 +106,7 @@ pub fn run() {
             let connect_submenu = Submenu::with_items(app, "Connect", true, &empty_profile_refs)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let show_item = MenuItem::with_id(app, "show", "Show Secure VPN", true, None::<&str>)?;
+            let reload_item = MenuItem::with_id(app, "reload_window", "Reload Window", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
             let tray_menu = Menu::with_items(
@@ -111,6 +118,7 @@ pub fn run() {
                     &connect_submenu,
                     &sep2,
                     &show_item,
+                    &reload_item,
                     &quit_item,
                 ],
             )?;
@@ -133,6 +141,9 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         show_main_window(app);
+                    }
+                    "reload_window" => {
+                        webview_recovery::recreate_main_window(app.clone(), true);
                     }
                     "quit" => {
                         commands::shutdown_cleanup_sync(app);
@@ -173,7 +184,14 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
-                commands::shutdown_cleanup_sync(window.app_handle());
+                let recreating = window
+                    .app_handle()
+                    .try_state::<webview_recovery::WebViewRecoveryState>()
+                    .map(|s| s.is_recreating())
+                    .unwrap_or(false);
+                if !recreating {
+                    commands::shutdown_cleanup_sync(window.app_handle());
+                }
             }
             tauri::WindowEvent::Resized(_) => {
                 if let Some(state) = window.app_handle().try_state::<AppState>() {
@@ -233,8 +251,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app_handle, event| {
-            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
-                commands::shutdown_cleanup_sync(app_handle);
+            match event {
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    let recreating = app_handle
+                        .try_state::<webview_recovery::WebViewRecoveryState>()
+                        .map(|s| s.is_recreating())
+                        .unwrap_or(false);
+                    if code.is_none() && recreating {
+                        api.prevent_exit();
+                        return;
+                    }
+                    commands::shutdown_cleanup_sync(app_handle);
+                }
+                tauri::RunEvent::Exit => {
+                    commands::shutdown_cleanup_sync(app_handle);
+                }
+                _ => {}
             }
         });
 }

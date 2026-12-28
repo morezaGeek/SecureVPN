@@ -291,6 +291,7 @@ mod tests {
         assert_eq!(parse_whoami_user_sid("invalid"), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn builds_valid_xml_with_highest_run_level_no_battery_limits_and_xml_escaping() {
         let exe = PathBuf::from(r"C:\Program Files\Secure VPN & Co\secure-vpn.exe");

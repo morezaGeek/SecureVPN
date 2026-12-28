@@ -236,6 +236,8 @@ while time.time() < deadline:
 rc = p.wait(timeout=5)
 os.close(master)
 print(f"TUI captured {len(buf)} bytes, exit_code={rc}")
+if rc != 0:
+    print("TUI raw output:", buf.decode("utf-8", errors="replace"))
 assert rc == 0, f"TUI exited non-zero: {rc}"
 assert len(buf) > 50, "TUI produced no terminal frames"
 PY

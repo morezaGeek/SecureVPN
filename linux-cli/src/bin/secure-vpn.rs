@@ -397,7 +397,9 @@ async fn run_cli(cli: &Cli) -> Result<(), String> {
                     store: store.clone(),
                     rt: tokio::runtime::Handle::current(),
                 };
-                return run_tui(&adapter);
+                return tokio::task::spawn_blocking(move || run_tui(&adapter))
+                    .await
+                    .map_err(|e| format!("TUI task failed: {e}"))?;
             } else {
                 let state: VpnState = try_daemon_rpc(&cli.socket, "status", json!({}))
                     .await
@@ -418,7 +420,9 @@ async fn run_cli(cli: &Cli) -> Result<(), String> {
                 store: store.clone(),
                 rt: tokio::runtime::Handle::current(),
             };
-            run_tui(&adapter)
+            tokio::task::spawn_blocking(move || run_tui(&adapter))
+                .await
+                .map_err(|e| format!("TUI task failed: {e}"))?
         }
         Commands::Version => {
             let v = json!({

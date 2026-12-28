@@ -143,6 +143,7 @@ export interface ElectronAPI {
     installRulesUpdate?: () => Promise<RulesInstallResult>
     onRulesUpdateProgress?: (callback: (progress: RulesUpdateProgress) => void) => Promise<() => void>
     minimize: () => Promise<void>
+    setMinimizeToTrayOnly?: (enabled: boolean) => Promise<void>
     maximize: () => Promise<void>
     close: () => Promise<void>
     getAutostart?: () => Promise<{ enabled: boolean; launchedAtBoot: boolean }>

@@ -76,12 +76,17 @@ ${StrLoc}
 Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
+Var NoDesktopShortcut
+Var ForceDesktopShortcut
+Var ExplicitCleanFlag
 Var WixMode
 Var OldMainBinaryName
 
 Name "${PRODUCTNAME}"
-BrandingText "${COPYRIGHT}"
+BrandingText "Secure VPN  |  Windows"
 OutFile "${OUTFILE}"
+ShowInstDetails nevershow
+ShowUninstDetails nevershow
 
 ; We don't actually use this value as default install path,
 ; it's just for nsis to append the product name folder in the directory selector
@@ -130,26 +135,41 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !include MultiUser.nsh
 !endif
 
+; Modern dark-charcoal Secure VPN installer theme
+!define MUI_BGCOLOR "0D1117"
+!define MUI_TEXTCOLOR "F1F5F9"
+!define MUI_INSTFILESPAGE_COLORS "CBD5E1 0B1120"
+!define MUI_CUSTOMFUNCTION_GUIINIT SecureVpnDarkGuiInit
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.SecureVpnDarkGuiInit
+
 ; Installer icon
 !if "${INSTALLERICON}" != ""
   !define MUI_ICON "${INSTALLERICON}"
 !endif
 
-; Installer sidebar image
+; Installer sidebar image (2x HiDPI branded artwork)
 !if "${SIDEBARIMAGE}" != ""
   !define MUI_WELCOMEFINISHPAGE_BITMAP "${SIDEBARIMAGE}"
+  !define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
+  !define MUI_UNWELCOMEFINISHPAGE_BITMAP "${SIDEBARIMAGE}"
+  !define MUI_UNWELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
 !endif
 
 ; Enable header images for installer and uninstaller pages when either image is configured.
 !if "${HEADERIMAGE}" != ""
   !define MUI_HEADERIMAGE
+  !define MUI_HEADERIMAGE_RIGHT
+  !define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
 !else if "${UNINSTALLERHEADERIMAGE}" != ""
   !define MUI_HEADERIMAGE
+  !define MUI_HEADERIMAGE_RIGHT
+  !define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
 !endif
 
 ; Installer header image
 !if "${HEADERIMAGE}" != ""
   !define MUI_HEADERIMAGE_BITMAP "${HEADERIMAGE}"
+  !define MUI_HEADERIMAGE_UNBITMAP "${HEADERIMAGE}"
 !endif
 
 ; Uninstaller header image
@@ -160,6 +180,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; Uninstaller icon
 !if "${UNINSTALLERICON}" != ""
   !define MUI_UNICON "${UNINSTALLERICON}"
+!else if "${INSTALLERICON}" != ""
+  !define MUI_UNICON "${INSTALLERICON}"
 !endif
 
 ; Define registry key to store installer language
@@ -169,7 +191,11 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
+!define MUI_WELCOMEPAGE_TITLE "Welcome to Secure VPN"
+!define MUI_WELCOMEPAGE_TITLE_3LINES
+!define MUI_WELCOMEPAGE_TEXT "Install Secure VPN v${VERSION} on your Windows PC.$\r$\n$\r$\nIncludes Dual-Core sing-box && Xray engines, Built-in Wi-Fi VPN Hotspot, Dynamic WFP Kill Switch, and precision Iran split routing.$\r$\n$\r$\nClick Next to continue."
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SecureVpnStyleWelcome
 !insertmacro MUI_PAGE_WELCOME
 
 ; 2. License Page (if defined)
@@ -277,19 +303,30 @@ Function PageReinstall
   ${Else}
     nsDialogs::Create 1018
     Pop $R4
+    SetCtlColors $R4 0xF1F5F9 0x0D1117
     ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
 
-    ${NSD_CreateLabel} 0 0 100% 24u $R1
+    ${NSD_CreateLabel} 0 8u 100% 24u $R1
     Pop $R1
+    SetCtlColors $R1 0xF1F5F9 0x0D1117
 
-    ${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
+    ${NSD_CreateRadioButton} 18u 46u -18u 12u $R2
     Pop $R2
+    System::Call 'uxtheme::SetWindowTheme(p $R2, w "", w "")'
+    SetCtlColors $R2 0xF8FAFC 0x0D1117
     ${NSD_OnClick} $R2 PageReinstallUpdateSelection
 
-    ${NSD_CreateRadioButton} 30u 70u -30u 8u $R3
+    ${NSD_CreateLabel} 32u 60u -18u 16u "Recommended - preserves all saved servers, subscriptions, and preferences."
+    Pop $R6
+    SetCtlColors $R6 0x94A3B8 0x0D1117
+
+    ${NSD_CreateRadioButton} 18u 84u -18u 12u $R3
     Pop $R3
-    ${NSD_CreateLabel} 42u 84u -42u 28u "(تمامی تنظیمات برای نصب پاک میکند)$\r$\n(Deletes all settings and saved profiles.)"
+    System::Call 'uxtheme::SetWindowTheme(p $R3, w "", w "")'
+    SetCtlColors $R3 0xF8FAFC 0x0D1117
+    ${NSD_CreateLabel} 32u 98u -18u 20u "Deletes all saved settings, servers, and profiles."
     Pop $R5
+    SetCtlColors $R5 0x94A3B8 0x0D1117
     ; Disable this radio button if downgrading and downgrades are disabled
     !if "${ALLOWDOWNGRADES}" == "false"
       ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}
@@ -377,6 +414,7 @@ FunctionEnd
 
 ; 5. Choose install directory page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SecureVpnStyleDirectory
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -389,26 +427,114 @@ Var AppStartMenuFolder
 !endif
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
-; 7. Installation page
+; 7. Installation page (auto-advances smoothly to Finish page when complete)
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SecureVpnStyleInstFiles
 !insertmacro MUI_PAGE_INSTFILES
 
 ; 8. Finish page
-;
-; Don't auto jump to finish page after installation page,
-; because the installation page has useful info that can be used debug any issues with the installer.
-!define MUI_FINISHPAGE_NOAUTOCLOSE
-; Use show readme button in the finish page as a button create a desktop shortcut
+!define MUI_FINISHPAGE_TITLE "Secure VPN is Ready"
+!define MUI_FINISHPAGE_TITLE_3LINES
+!define MUI_FINISHPAGE_TEXT "Secure VPN v${VERSION} has been installed on your computer.$\r$\n$\r$\nClick Finish to launch the app and connect."
+; Use show readme button in the finish page as a button to create a desktop shortcut
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Launch Secure VPN"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SecureVpnStyleFinish
 !insertmacro MUI_PAGE_FINISH
 
 Function RunMainBinary
-  nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+  ; Launch directly so elevated Secure VPN starts cleanly without an extra UAC prompt.
+  Exec '"$INSTDIR\${MAINBINARYNAME}.exe"'
+FunctionEnd
+
+; -------------------------------------------------------------------
+; Secure VPN Dark-Modern Windows 11 NSIS Theme Helpers
+; -------------------------------------------------------------------
+!macro ApplyDarkFrame
+  ; Windows 11 native dark titlebar (DWMWA_USE_IMMERSIVE_DARK_MODE = 20)
+  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 20, *i 1, i 4)'
+  ; Seamless dark caption matching #0D1117 (COLORREF = 0x0017110D)
+  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 35, *i 0x0017110D, i 4)'
+  ; Subtle slate border matching #1E293B (COLORREF = 0x003B291E)
+  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 34, *i 0x003B291E, i 4)'
+  SetCtlColors $HWNDPARENT 0xF1F5F9 0x0D1117
+
+  ; Theme Next/Install/Finish (1), Cancel (2), Back (3) with native Windows 11 DarkMode buttons
+  GetDlgItem $0 $HWNDPARENT 1
+  System::Call 'uxtheme::SetWindowTheme(p $0, w "DarkMode_Explorer", p 0)'
+  GetDlgItem $0 $HWNDPARENT 2
+  System::Call 'uxtheme::SetWindowTheme(p $0, w "DarkMode_Explorer", p 0)'
+  GetDlgItem $0 $HWNDPARENT 3
+  System::Call 'uxtheme::SetWindowTheme(p $0, w "DarkMode_Explorer", p 0)'
+
+  ; Branding text (hide legacy Win95 1px shadow 1256 for clean flat typography) & header strip (#0B1120)
+  GetDlgItem $0 $HWNDPARENT 1028
+  SetCtlColors $0 0x64748B 0x0D1117
+  GetDlgItem $0 $HWNDPARENT 1256
+  ShowWindow $0 0
+  GetDlgItem $0 $HWNDPARENT 1034
+  SetCtlColors $0 0xF8FAFC 0x0B1120
+  GetDlgItem $0 $HWNDPARENT 1037
+  SetCtlColors $0 0xF8FAFC 0x0B1120
+  GetDlgItem $0 $HWNDPARENT 1038
+  SetCtlColors $0 0x94A3B8 0x0B1120
+!macroend
+
+Function SecureVpnDarkGuiInit
+  !insertmacro ApplyDarkFrame
+FunctionEnd
+
+Function un.SecureVpnDarkGuiInit
+  !insertmacro ApplyDarkFrame
+FunctionEnd
+
+Function SecureVpnStyleWelcome
+  SetCtlColors $mui.WelcomePage 0xF1F5F9 0x0D1117
+  SetCtlColors $mui.WelcomePage.Title 0xF8FAFC 0x0D1117
+  SetCtlColors $mui.WelcomePage.Text 0xCBD5E1 0x0D1117
+FunctionEnd
+
+Function SecureVpnStyleDirectory
+  FindWindow $0 "#32770" "" $HWNDPARENT
+  SetCtlColors $0 0xF1F5F9 0x0D1117
+  GetDlgItem $1 $0 1006
+  SetCtlColors $1 0xCBD5E1 0x0D1117
+  GetDlgItem $1 $0 1020
+  System::Call 'uxtheme::SetWindowTheme(p $1, w "", w "")'
+  SetCtlColors $1 0x94A3B8 0x0D1117
+  GetDlgItem $1 $0 1019
+  System::Call 'uxtheme::SetWindowTheme(p $1, w "DarkMode_Explorer", p 0)'
+  SetCtlColors $1 0xF8FAFC 0x161B22
+  GetDlgItem $1 $0 1001
+  System::Call 'uxtheme::SetWindowTheme(p $1, w "DarkMode_Explorer", p 0)'
+  GetDlgItem $1 $0 1023
+  SetCtlColors $1 0x94A3B8 0x0D1117
+  GetDlgItem $1 $0 1024
+  SetCtlColors $1 0x94A3B8 0x0D1117
+FunctionEnd
+
+Function SecureVpnStyleInstFiles
+  FindWindow $0 "#32770" "" $HWNDPARENT
+  SetCtlColors $0 0xF1F5F9 0x0D1117
+  GetDlgItem $1 $0 1006
+  SetCtlColors $1 0xE2E8F0 0x0D1117
+  GetDlgItem $1 $0 1027
+  System::Call 'uxtheme::SetWindowTheme(p $1, w "DarkMode_Explorer", p 0)'
+FunctionEnd
+
+Function SecureVpnStyleFinish
+  SetCtlColors $mui.FinishPage 0xF1F5F9 0x0D1117
+  SetCtlColors $mui.FinishPage.Title 0xF8FAFC 0x0D1117
+  SetCtlColors $mui.FinishPage.Text 0xCBD5E1 0x0D1117
+  System::Call 'uxtheme::SetWindowTheme(p $mui.FinishPage.Run, w "", w "")'
+  SetCtlColors $mui.FinishPage.Run 0xF8FAFC 0x0D1117
+  System::Call 'uxtheme::SetWindowTheme(p $mui.FinishPage.ShowReadme, w "", w "")'
+  SetCtlColors $mui.FinishPage.ShowReadme 0xCBD5E1 0x0D1117
 FunctionEnd
 
 ; Uninstaller Pages
@@ -426,6 +552,14 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   ; $6 width
   ; $7 height
   FindWindow $1 "#32770" "" $HWNDPARENT ; Find inner dialog
+  SetCtlColors $1 0xF1F5F9 0x0D1117
+  GetDlgItem $0 $1 1006
+  SetCtlColors $0 0xCBD5E1 0x0D1117
+  GetDlgItem $0 $1 1001
+  SetCtlColors $0 0x94A3B8 0x0D1117
+  GetDlgItem $0 $1 1002
+  System::Call 'uxtheme::SetWindowTheme(p $0, w "DarkMode_Explorer", p 0)'
+  SetCtlColors $0 0xF8FAFC 0x161B22
   System::Call "user32::GetDpiForWindow(p r1) i .r2"
   ${If} $(^RTL) = 1
     StrCpy $3 "${__NSD_CheckBox_EXSTYLE} | ${WS_EX_LAYOUTRTL}"
@@ -443,6 +577,8 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   IntOp $7 $7 / 96
   System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $DeleteAppDataCheckbox
+  System::Call 'uxtheme::SetWindowTheme(p $DeleteAppDataCheckbox, w "", w "")'
+  SetCtlColors $DeleteAppDataCheckbox 0xF8FAFC 0x0D1117
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
 FunctionEnd
@@ -454,7 +590,15 @@ FunctionEnd
 !insertmacro MUI_UNPAGE_CONFIRM
 
 ; 2. Uninstalling Page
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.SecureVpnStyleInstFiles
 !insertmacro MUI_UNPAGE_INSTFILES
+
+Function un.SecureVpnStyleInstFiles
+  FindWindow $0 "#32770" "" $HWNDPARENT
+  SetCtlColors $0 0xF1F5F9 0x0D1117
+  GetDlgItem $1 $0 1006
+  SetCtlColors $1 0xE2E8F0 0x0D1117
+FunctionEnd
 
 ;Languages
 {{#each languages}}
@@ -468,6 +612,9 @@ FunctionEnd
 Function .onInit
   StrCpy $CleanInstall 0
   StrCpy $ReinstallPageCheck 1
+  StrCpy $NoDesktopShortcut 0
+  StrCpy $ForceDesktopShortcut 0
+  StrCpy $ExplicitCleanFlag 0
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -476,6 +623,21 @@ Function .onInit
   ${GetOptions} $CMDLINE "/NS" $NoShortcutMode
   ${IfNot} ${Errors}
     StrCpy $NoShortcutMode 1
+  ${EndIf}
+
+  ${GetOptions} $CMDLINE "/NODESKTOP" $R0
+  ${IfNot} ${Errors}
+    StrCpy $NoDesktopShortcut 1
+  ${EndIf}
+
+  ${GetOptions} $CMDLINE "/DESKTOP" $R0
+  ${IfNot} ${Errors}
+    StrCpy $ForceDesktopShortcut 1
+  ${EndIf}
+
+  ${GetOptions} $CMDLINE "/CLEAN" $R0
+  ${IfNot} ${Errors}
+    StrCpy $ExplicitCleanFlag 1
   ${EndIf}
 
   ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
@@ -651,8 +813,34 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
+  ; During silent in-app auto-updates (/S /UPDATE /R), give the running app up to 4.5s
+  ; to complete its own graceful exit (flushing WebView2 settings) before fallback kill.
+  ${If} ${Silent}
+  ${AndIf} $UpdateMode = 1
+    StrCpy $R9 0
+    wait_app_exit_loop:
+      nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+      Pop $R0
+      ${If} $R0 <> 0
+        Goto wait_app_exit_done
+      ${EndIf}
+      IntOp $R9 $R9 + 1
+      ${If} $R9 >= 15
+        Goto wait_app_exit_done
+      ${EndIf}
+      Sleep 300
+      Goto wait_app_exit_loop
+    wait_app_exit_done:
+  ${EndIf}
+
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro StopBundledCoreProcesses
+
+  ; Only allow silent Clean Install when explicitly requested via /CLEAN by the modern Setup UI.
+  ${If} ${Silent}
+  ${AndIf} $ExplicitCleanFlag = 1
+    StrCpy $CleanInstall 1
+  ${EndIf}
 
   ; Only remove this app's data, after the user committed to installing and the
   ; old process has stopped. Update/Reinstall and silent updates never do this.
@@ -666,7 +854,9 @@ Section Install
       RMDir /r "$LOCALAPPDATA\${BUNDLEID}"
     ${EndIf}
     ${If} ${Errors}
-      MessageBox MB_ICONSTOP "Could not clear Secure VPN settings. Close the app and retry Clean Install."
+      ${IfNot} ${Silent}
+        MessageBox MB_ICONSTOP "Could not clear Secure VPN settings. Close the app and retry Clean Install."
+      ${EndIf}
       Abort
     ${EndIf}
     !insertmacro SetContext
@@ -777,7 +967,11 @@ Function .onInstSuccess
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
       ${GetOptions} $CMDLINE "/ARGS" $R0
-      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+      ${If} $R0 != ""
+        Exec '"$INSTDIR\${MAINBINARYNAME}.exe" $R0'
+      ${Else}
+        Exec '"$INSTDIR\${MAINBINARYNAME}.exe"'
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -807,6 +1001,26 @@ Section Uninstall
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
+
+  ; During silent in-app auto-updates (/S /UPDATE /R), give the running app up to 4.5s
+  ; to complete its own graceful exit (flushing WebView2 settings) before fallback kill.
+  ${If} ${Silent}
+  ${AndIf} $UpdateMode = 1
+    StrCpy $R9 0
+    wait_app_exit_loop:
+      nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+      Pop $R0
+      ${If} $R0 <> 0
+        Goto wait_app_exit_done
+      ${EndIf}
+      IntOp $R9 $R9 + 1
+      ${If} $R9 >= 15
+        Goto wait_app_exit_done
+      ${EndIf}
+      Sleep 300
+      Goto wait_app_exit_loop
+    wait_app_exit_done:
+  ${EndIf}
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro StopBundledCoreProcesses
@@ -967,9 +1181,15 @@ Function CreateOrUpdateStartMenuShortcut
     Return
   ${EndIf}
 
+  ; Skip creating desktop shortcut if explicitly suppressed
+  ${If} $NoDesktopShortcut = 1
+    Return
+  ${EndIf}
+
   ; Skip creating shortcut if in update mode or no shortcut mode
-  ; but always create if migrating from wix
+  ; unless explicitly requested via /DESKTOP or migrating from wix
   ${If} $WixMode = 0
+  ${AndIf} $ForceDesktopShortcut <> 1
     ${If} $UpdateMode = 1
     ${OrIf} $NoShortcutMode = 1
       Return
@@ -996,9 +1216,15 @@ Function CreateOrUpdateDesktopShortcut
     Return
   ${EndIf}
 
+  ; Skip creating desktop shortcut if explicitly suppressed
+  ${If} $NoDesktopShortcut = 1
+    Return
+  ${EndIf}
+
   ; Skip creating shortcut if in update mode or no shortcut mode
-  ; but always create if migrating from wix
+  ; unless explicitly requested via /DESKTOP or migrating from wix
   ${If} $WixMode = 0
+  ${AndIf} $ForceDesktopShortcut <> 1
     ${If} $UpdateMode = 1
     ${OrIf} $NoShortcutMode = 1
       Return

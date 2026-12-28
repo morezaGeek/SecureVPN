@@ -36,6 +36,13 @@ export function setupTauriBridge() {
                 console.error('Minimize error:', err)
             }
         },
+        setMinimizeToTrayOnly: async (enabled: boolean) => {
+            try {
+                await invoke('app_set_minimize_to_tray_only', { enabled })
+            } catch (err) {
+                console.error('Set minimize-to-tray-only error:', err)
+            }
+        },
         maximize: async () => {
             try {
                 await invoke('app_maximize')

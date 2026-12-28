@@ -242,6 +242,7 @@ export interface AppSettings {
     tlsRecordFragment?: boolean
     chainProxyProfileId?: string
     minimizeToTray: boolean
+    minimizeToTrayOnly?: boolean
     bufferSize: number
     tcpNoDelay: boolean
     mtuSize: number
@@ -337,7 +338,8 @@ export function createDefaultSettings(): AppSettings {
         tlsFragmentFallbackDelay: '500ms',
         tlsRecordFragment: false,
         chainProxyProfileId: '',
-        minimizeToTray: true,
+        minimizeToTray: false,
+        minimizeToTrayOnly: false,
         bufferSize: 2097152, // 2MB
         tcpNoDelay: true,
         mtuSize: 1400,

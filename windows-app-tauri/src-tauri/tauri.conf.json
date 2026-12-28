@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Secure VPN",
-  "version": "2.0.62",
+  "version": "2.0.63",
   "identifier": "com.securevpn.windows",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -37,7 +37,10 @@
       "allowDowngrades": false,
       "nsis": {
         "installMode": "perMachine",
-        "template": "installer/installer.nsi"
+        "template": "installer/installer.nsi",
+        "installerIcon": "icons/icon.ico",
+        "sidebarImage": "installer/sidebar.bmp",
+        "headerImage": "installer/header.bmp"
       }
     },
     "icon": [

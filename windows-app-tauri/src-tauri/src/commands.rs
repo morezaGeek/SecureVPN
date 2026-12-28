@@ -28,6 +28,7 @@ pub struct AppState {
     pub is_running: Arc<AtomicBool>,
     pub session: Arc<AtomicU64>,
     pub original_ip: Arc<Mutex<Option<String>>>,
+    pub minimize_to_tray_only: Arc<AtomicBool>,
 }
 
 fn taskkill_pids_sync(pids: &[u32]) {
@@ -169,8 +170,27 @@ fn hidden_command(program: &str) -> std::process::Command {
 }
 
 #[tauri::command]
-pub async fn app_minimize(window: Window) -> Result<(), String> {
-    window.minimize().map_err(|e| e.to_string())
+pub async fn app_minimize(window: Window, state: State<'_, AppState>) -> Result<(), String> {
+    if state.minimize_to_tray_only.load(Ordering::SeqCst) {
+        let _ = window.set_skip_taskbar(true);
+        window.hide().map_err(|e| e.to_string())
+    } else {
+        let _ = window.set_skip_taskbar(false);
+        window.minimize().map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn app_set_minimize_to_tray_only(
+    window: Window,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state.minimize_to_tray_only.store(enabled, Ordering::SeqCst);
+    if !enabled {
+        let _ = window.set_skip_taskbar(false);
+    }
+    Ok(())
 }
 
 #[tauri::command]

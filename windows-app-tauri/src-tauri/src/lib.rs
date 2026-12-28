@@ -30,6 +30,7 @@ use crate::state::VpnState;
 
 fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_skip_taskbar(false);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -54,6 +55,7 @@ pub fn run() {
         is_running: Arc::new(AtomicBool::new(false)),
         session: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         original_ip: Arc::new(Mutex::new(None)),
+        minimize_to_tray_only: Arc::new(AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
@@ -169,13 +171,25 @@ pub fn run() {
             println!("Secure VPN Tauri Engine started successfully!");
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
                 commands::shutdown_cleanup_sync(window.app_handle());
             }
+            tauri::WindowEvent::Resized(_) => {
+                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                    if state.minimize_to_tray_only.load(std::sync::atomic::Ordering::SeqCst)
+                        && window.is_minimized().unwrap_or(false)
+                    {
+                        let _ = window.set_skip_taskbar(true);
+                        let _ = window.hide();
+                    }
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             app_minimize,
+            app_set_minimize_to_tray_only,
             app_maximize,
             app_close,
             autostart::app_get_autostart,

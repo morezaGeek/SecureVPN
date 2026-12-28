@@ -245,8 +245,14 @@ pub async fn app_install_update(app: AppHandle, update: State<'_, UpdateState>, 
         app.exit(0);
         return Ok(());
     }
-    match crate::core_process::launch_windows_installer(&installer, "/UPDATE") {
-        Ok(()) => { app.exit(0); Ok(()) }
+    // Launch NSIS silently (/S /UPDATE /R) so in-app updates replace files automatically
+    // without popping up the installer wizard, then relaunch the updated app cleanly.
+    match crate::core_process::launch_windows_installer(&installer, "/S /UPDATE /R", true) {
+        Ok(()) => {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            app.exit(0);
+            Ok(())
+        }
         Err(error) => {
             update.installing.store(false, Ordering::SeqCst);
             Err(error)

@@ -90,7 +90,7 @@ mod win {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, FindWindowW, SetForegroundWindow, ShowWindow, ASFW_ANY,
-        SW_RESTORE, SW_SHOWNORMAL,
+        SW_HIDE, SW_RESTORE, SW_SHOWNORMAL,
     };
 
     struct JobHandle(HANDLE);
@@ -237,7 +237,7 @@ mod win {
         }
     }
 
-    pub fn launch_windows_installer(installer: &Path, args: &str) -> Result<(), String> {
+    pub fn launch_windows_installer(installer: &Path, args: &str, silent: bool) -> Result<(), String> {
         let verb = utf16_null(OsStr::new("open"));
         let file = utf16_null(installer.as_os_str());
         let params = utf16_null(OsStr::new(args));
@@ -245,14 +245,16 @@ mod win {
         let dir_ptr = dir_wide.as_ref().map_or(null(), |v| v.as_ptr());
 
         unsafe {
-            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            if !silent {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
             let result = ShellExecuteW(
                 null_mut(),
                 verb.as_ptr(),
                 file.as_ptr(),
                 params.as_ptr(),
                 dir_ptr,
-                SW_SHOWNORMAL,
+                if silent { SW_HIDE } else { SW_SHOWNORMAL },
             ) as isize;
             if result <= 32 {
                 return Err(match result {
@@ -273,9 +275,9 @@ mod win {
     pub fn cleanup_orphaned_core_processes(_exclude_pids: &[u32]) -> usize { 0 }
     pub fn cleanup_legacy_install_dir_cache_db() {}
     pub fn bring_setup_window_to_front() -> bool { false }
-    pub fn launch_windows_installer(installer: &Path, args: &str) -> Result<(), String> {
+    pub fn launch_windows_installer(installer: &Path, args: &str, _silent: bool) -> Result<(), String> {
         std::process::Command::new(installer)
-            .arg(args)
+            .args(args.split_whitespace())
             .spawn()
             .map(|_| ())
             .map_err(|e| format!("Could not start the installer: {e}"))

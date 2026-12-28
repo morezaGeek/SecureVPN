@@ -943,6 +943,10 @@ export function VpnProvider({ children }: VpnProviderProps) {
                 return false
             }
         }
+        // Toggling Minimize in System Tray only applies immediately in Rust window handler.
+        if (changed.includes('minimizeToTrayOnly') && window.electronAPI?.setMinimizeToTrayOnly) {
+            void window.electronAPI.setMinimizeToTrayOnly(merged.minimizeToTrayOnly === true)
+        }
         // Toggling Smart Auto-Failover arms/disarms the health watchdog immediately without dropping VPN.
         if (changed.includes('autoFailover') && window.electronAPI?.setSmartFailover) {
             void window.electronAPI.setSmartFailover(merged.autoFailover === true)
@@ -1156,12 +1160,14 @@ export function VpnProvider({ children }: VpnProviderProps) {
     connectRef.current = connect
     disconnectRef.current = disconnect
 
-    // Sync saved Start with Windows preference with Windows Task Scheduler once on startup
-    // (automatically migrates users who enabled the toggle before v2.0.61 or moved install path).
+    // Sync saved Start with Windows & Minimize in System Tray only preferences once on startup.
     const autostartSyncedRef = useRef(false)
     useEffect(() => {
         if (!loaded || autostartSyncedRef.current) return
         autostartSyncedRef.current = true
+        if (window.electronAPI?.setMinimizeToTrayOnly) {
+            void window.electronAPI.setMinimizeToTrayOnly(settings.minimizeToTrayOnly === true)
+        }
         if (settings.startWithWindows === true && window.electronAPI?.setAutostart) {
             void window.electronAPI.setAutostart(true).then(() => {
                 addLog({

@@ -8,14 +8,15 @@ import UsageScreen from './screens/UsageScreen'
 import HotspotScreen from './screens/HotspotScreen'
 import SettingsScreen from './screens/SettingsScreen'
 import LogsScreen from './screens/LogsScreen'
-import { Home, User, Settings, FileText, BarChart3, Wifi, Minus, Square, X, Shield } from 'lucide-react'
+import ChangelogScreen, { CHANGELOG_SEEN_STORAGE_KEY } from './screens/ChangelogScreen'
+import { Home, User, Settings, FileText, BarChart3, Wifi, History, Minus, Square, X, Shield } from 'lucide-react'
 import { UpdateProvider, useUpdates } from './context/UpdateContext'
 import UpdateButton from './components/UpdateButton'
 import SidebarConnectButton from './components/SidebarConnectButton'
 import OpenConnectGroupDialog from './components/OpenConnectGroupDialog'
 import packageJson from '../package.json'
 
-type Screen = 'home' | 'profiles' | 'usage' | 'hotspot' | 'settings' | 'logs'
+type Screen = 'home' | 'profiles' | 'usage' | 'hotspot' | 'settings' | 'logs' | 'changelog'
 
 function HotspotNavBadge() {
     const { hotspotStatus } = useVpn()
@@ -60,7 +61,10 @@ function AppShell() {
     const { t } = useLanguage()
     const [currentScreen, setCurrentScreen] = useState<Screen>(() => {
         const saved = localStorage.getItem('vpn-last-screen')
-        return ['home', 'profiles', 'usage', 'hotspot', 'settings', 'logs'].includes(saved || '') ? saved as Screen : 'home'
+        return ['home', 'profiles', 'usage', 'hotspot', 'settings', 'logs', 'changelog'].includes(saved || '') ? saved as Screen : 'home'
+    })
+    const [hasUnseenChangelog, setHasUnseenChangelog] = useState<boolean>(() => {
+        return localStorage.getItem(CHANGELOG_SEEN_STORAGE_KEY) !== packageJson.version
     })
 
     useEffect(() => { localStorage.setItem('vpn-last-screen', currentScreen) }, [currentScreen])
@@ -141,6 +145,16 @@ function AppShell() {
                             <FileText size={20} />
                             <span>{t('nav.logs')}</span>
                         </button>
+                        <button
+                            className={`nav-item ${currentScreen === 'changelog' ? 'active' : ''}`}
+                            onClick={() => setCurrentScreen('changelog')}
+                        >
+                            <History size={20} />
+                            <span>{t('nav.changelog')}</span>
+                            {hasUnseenChangelog && (
+                                <span className="update-dot" aria-label="New release notes" title="What's new in this version" />
+                            )}
+                        </button>
                     </div>
 
                     <SidebarConnectButton />
@@ -161,6 +175,9 @@ function AppShell() {
                     {currentScreen === 'hotspot' && <HotspotScreen />}
                     {currentScreen === 'settings' && <SettingsScreen />}
                     {currentScreen === 'logs' && <LogsScreen />}
+                    {currentScreen === 'changelog' && (
+                        <ChangelogScreen onViewed={() => setHasUnseenChangelog(false)} />
+                    )}
                 </main>
             </div>
         </div>

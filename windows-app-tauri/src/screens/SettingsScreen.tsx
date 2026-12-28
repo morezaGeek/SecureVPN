@@ -329,14 +329,19 @@ export default function SettingsScreen() {
 
                 <div className="settings-row">
                     <div className="settings-label">
-                        <span className="settings-label-text">Minimize to Tray</span>
-                        <span className="settings-label-description">When minimized, hide to system tray instead of taskbar</span>
+                        <label className="settings-label-text" htmlFor="minimize-to-tray-only">Minimize in System Tray only</label>
+                        <span className="settings-label-description" id="minimize-to-tray-only-description">
+                            When minimized, hide Secure VPN from the Windows taskbar and keep it running only in the system tray (click the tray icon to reopen)
+                        </span>
                     </div>
                     <label className="toggle">
                         <input
+                            id="minimize-to-tray-only"
                             type="checkbox"
-                            checked={settings.minimizeToTray}
-                            onChange={e => updateSettings({ minimizeToTray: e.target.checked })}
+                            role="switch"
+                            aria-describedby="minimize-to-tray-only-description"
+                            checked={settings.minimizeToTrayOnly === true}
+                            onChange={e => { void updateSettings({ minimizeToTrayOnly: e.target.checked }) }}
                         />
                         <span className="toggle-slider"></span>
                     </label>
@@ -355,7 +360,7 @@ export default function SettingsScreen() {
                         </label>
                         <span className="settings-label-description" id="vpn-core-description">
                             <b>Auto (Recommended)</b>: Uses Xray-core for XHTTP and sing-box for all other protocols.<br />
-                            <b>sing-box ({coreVersions.singbox || '1.14.11-lx.61'})</b>: Native single-core TUN for V2Ray, Hysteria2, TUIC v5, AnyTLS &amp; WireGuard.<br />
+                            <b>sing-box ({coreVersions.singbox || '1.14.11-lx.62'})</b>: Native single-core TUN for V2Ray, Hysteria2, TUIC v5, AnyTLS &amp; WireGuard.<br />
                             <b>Xray-core ({coreVersions.xray || '26.12.22'})</b>: Uses Xray for VLESS/VMess/Trojan/SS/WireGuard with sing-box WinTun bridge (Hysteria2/TUIC/AnyTLS stay on sing-box).
                         </span>
                     </div>
@@ -368,7 +373,7 @@ export default function SettingsScreen() {
                         onChange={e => { void updateSettings({ vpnCore: e.target.value as VpnCorePreference }) }}
                     >
                         <option value="auto">Auto (Xray for XHTTP, sing-box for rest)</option>
-                        <option value="singbox">sing-box ({coreVersions.singbox || '1.14.11-lx.61'})</option>
+                        <option value="singbox">sing-box ({coreVersions.singbox || '1.14.11-lx.62'})</option>
                         <option value="xray">Xray-core ({coreVersions.xray || '26.12.22'}) + sing-box TUN</option>
                     </select>
                 </div>

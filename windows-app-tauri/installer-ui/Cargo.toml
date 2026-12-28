@@ -1,0 +1,33 @@
+[package]
+name = "secure-vpn-setup"
+version = "2.0.63"
+description = "Secure VPN Modern Windows Installer"
+authors = ["Secure VPN"]
+edition = "2021"
+
+[dependencies]
+tao = "0.35"
+wry = "0.55"
+rfd = "0.16"
+winreg = "0.55"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+sha2 = "0.10"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Environment",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+tauri-winres = "0.3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,13 +1,13 @@
 {
-    "commit":  "f44553c67634011411f9c3f8ab0139287484b43b",
-    "updated_at":  "2026-12-26T11:18:27Z",
+    "commit":  "6faecdc035b92e8500f248be4ef88bc2595a8d2f",
+    "updated_at":  "2026-12-27T11:28:42Z",
     "source":  "chocolate4u/Iran-sing-box-rules",
-    "version":  "202612261118",
+    "version":  "202612271128",
     "files":  [
                   {
-                      "sha256":  "accd0c2d0c2323edb3f8f09749630c0d9518de9b0de7d2c3e022fd45c9491fe9",
+                      "sha256":  "8081d49e86d9a777051b2acf13c728710e4a6fcf9fe690bcea7f37cd39854fe6",
                       "name":  "geoip-ir.srs",
-                      "size":  14395
+                      "size":  14440
                   },
                   {
                       "sha256":  "7e75f2b8855fb6a74e6b831656023ab73f02f8c8cb87c60996aef3bd4d90b613",
@@ -60,14 +60,14 @@
                       "size":  226
                   },
                   {
-                      "sha256":  "febc2e56eeb2585413ab23c64ca4b2a64e22b4b5709deab60d8641230606cba3",
+                      "sha256":  "f5aa96f963c6ed5ae61baafd798df20eef0ef1764696a56c9568ea8313cda4b6",
                       "name":  "geosite-category-ir.srs",
-                      "size":  222749
+                      "size":  222565
                   },
                   {
-                      "sha256":  "c3d334b05b5d909d3840db815bb895412e2b008aa78ed7589c67fe26d35134de",
+                      "sha256":  "097a002364e7083c417c30a18aaa7eb89abcb94a3225c79e4254d115a2b7a7de",
                       "name":  "geosite-category-ads-all.srs",
-                      "size":  915763
+                      "size":  894827
                   },
                   {
                       "sha256":  "cd52463cb6aca354113e43b46a80f8429d7fbee0503072627f3c7fcd48974477",
@@ -85,9 +85,9 @@
                       "size":  3294
                   },
                   {
-                      "sha256":  "224b2df1ed99994d78c472c517013c3dd001edeb5bdfaae34dc0e9665ea8801b",
+                      "sha256":  "8fd64c5a92ece6350f0ce644d9b6aef1be22f461d3c5def2c47dd0cb0efb6719",
                       "name":  "geoip-malware.srs",
-                      "size":  6060
+                      "size":  6472
                   },
                   {
                       "sha256":  "b60470e3114a08be3d6cefc4312edfb07b8ab65543494567e69c568a482e392a",

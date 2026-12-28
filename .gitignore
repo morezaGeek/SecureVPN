@@ -1,5 +1,6 @@
 # Root files that are not part of repo
 *.png
+!windows-app-tauri/src-tauri/icons/*.png
 *.jpg
 *.apk
 *.zip

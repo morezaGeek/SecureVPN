@@ -395,7 +395,6 @@ pub fn build_full_singbox_config(
             "auto_route": true,
             "strict_route": is_linux,
             "stack": stack,
-            "sniff": true,
         });
         if is_linux {
             tun["route_exclude_address"] = json!(["127.0.0.0/8", "169.254.0.0/16"]);
@@ -593,7 +592,6 @@ pub fn build_full_singbox_config(
             "rules": dns_rules,
             "final": "remote-dns",
             "strategy": if settings.prefer_ipv6 { "prefer_ipv6" } else { "ipv4_only" },
-            "independent_cache": true,
         },
         "inbounds": inbounds,
         "outbounds": outbounds,

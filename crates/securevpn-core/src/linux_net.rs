@@ -293,6 +293,61 @@ pub fn disable_linux_system_proxy() {
     }
 }
 
+/// Starts a Linux IKEv2/IPsec tunnel via strongSwan `swanctl`.
+pub fn start_linux_ikev2(
+    server: &str,
+    username: &str,
+    password: &str,
+    remote_id: Option<&str>,
+) -> Result<String, String> {
+    let conf = build_strongswan_ikev2_conf(
+        server,
+        remote_id.unwrap_or(server),
+        "eap",
+        username,
+        password,
+    )?;
+    #[cfg(target_os = "linux")]
+    {
+        let swanctl = find_linux_binary(&["swanctl"]).ok_or_else(|| {
+            "strongSwan `swanctl` not found (`sudo apt install strongswan-swanctl charon-systemd` or `sudo dnf install strongswan`).".to_string()
+        })?;
+        let conf_dir = PathBuf::from("/etc/swanctl/conf.d");
+        std::fs::create_dir_all(&conf_dir).map_err(|e| format!("Cannot create {}: {e}", conf_dir.display()))?;
+        let conf_path = conf_dir.join("securevpn.conf");
+        std::fs::write(&conf_path, &conf).map_err(|e| format!("Cannot write swanctl config: {e}"))?;
+        let load = Command::new(&swanctl).args(["--load-all"]).output().map_err(|e| e.to_string())?;
+        if !load.status.success() {
+            return Err(format!("swanctl --load-all failed: {}", String::from_utf8_lossy(&load.stderr)));
+        }
+        let up = Command::new(&swanctl)
+            .args(["--initiate", "--child", "securevpn"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !up.status.success() {
+            stop_linux_ikev2();
+            return Err(format!("IKEv2 handshake failed: {}", String::from_utf8_lossy(&up.stderr)));
+        }
+        Ok("IKEv2 Connected (strongSwan)".into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = conf;
+        Err("Linux strongSwan IKEv2 is only supported on Linux".into())
+    }
+}
+
+/// Tears down any active strongSwan IKEv2 connection managed by Secure VPN.
+pub fn stop_linux_ikev2() {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(swanctl) = find_linux_binary(&["swanctl"]) {
+            let _ = Command::new(&swanctl).args(["--terminate", "--ike", "securevpn"]).output();
+        }
+        let _ = std::fs::remove_file("/etc/swanctl/conf.d/securevpn.conf");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

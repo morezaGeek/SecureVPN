@@ -70,10 +70,10 @@ Download the matching package for your distro and architecture from [Releases](h
 ```bash
 # Headless (replace amd64 with arm64 on ARM servers / Raspberry Pi)
 sudo apt update
-sudo apt install ./secure-vpn-cli_2.1.1_amd64.deb
+sudo apt install ./secure-vpn-cli_2.1.0_amd64.deb
 
 # Optional: add Desktop GUI
-sudo apt install ./secure-vpn-desktop_2.1.1_amd64.deb
+sudo apt install ./secure-vpn-desktop_2.1.0_amd64.deb
 
 # Optional protocol helpers (OpenVPN, OpenConnect, IKEv2, Kill Switch)
 sudo apt install openvpn openconnect strongswan-swanctl nftables
@@ -82,10 +82,10 @@ sudo apt install openvpn openconnect strongswan-swanctl nftables
 #### RedHat / RHEL / Rocky / AlmaLinux / Fedora (`.rpm`)
 ```bash
 # Headless (replace x86_64 with aarch64 on ARM servers)
-sudo dnf install ./secure-vpn-cli-2.1.1-1.x86_64.rpm
+sudo dnf install ./secure-vpn-cli-2.1.0-1.x86_64.rpm
 
 # Optional: add Desktop GUI
-sudo dnf install ./secure-vpn-desktop-2.1.1-1.x86_64.rpm
+sudo dnf install ./secure-vpn-desktop-2.1.0-1.x86_64.rpm
 
 # Optional protocol helpers (on RHEL/Rocky/Alma, enable epel-release for openvpn/openconnect)
 sudo dnf install openvpn openconnect strongswan nftables

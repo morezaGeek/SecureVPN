@@ -69,10 +69,17 @@ if [ "$MODE" = "auto" ]; then
     fi
 fi
 
-# Resolve latest release version tag from GitHub API
+# Resolve latest release version tag containing Linux packages (gracefully skips Windows-only hotfixes)
 if [ "$VERSION" = "latest" ]; then
-    TAG="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/${REPO}/releases/latest" \
-        | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')"
+    TAG="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/${REPO}/releases?per_page=20" \
+        | awk '
+            /"tag_name":/ { gsub(/.*"tag_name": *"/, ""); gsub(/".*/, ""); tag=$0 }
+            /"name": *"secure-vpn-cli_/ { if (tag != "") { print tag; exit } }
+        ')"
+    if [ -z "$TAG" ]; then
+        TAG="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/${REPO}/releases/latest" \
+            | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')"
+    fi
 else
     TAG="$VERSION"
 fi

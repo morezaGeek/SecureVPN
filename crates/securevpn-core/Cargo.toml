@@ -1,6 +1,6 @@
 [package]
 name = "securevpn-core"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "Cross-platform Secure VPN core engine (OpenVPN, sing-box, Xray, OpenConnect, IKEv2, Kill Switch, Self-Updaters)"
 authors = ["Secure VPN"]

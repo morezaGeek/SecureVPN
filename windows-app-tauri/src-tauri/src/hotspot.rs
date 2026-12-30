@@ -14,11 +14,118 @@ use crate::state::VpnLog;
 /// Candidate VPN tunnel adapter friendly names managed by Secure VPN, in priority order.
 pub const VPN_UPLINK_ADAPTERS: &[&str] = &["SecureVPN-SB", "SecureVPN-OVPN", "SecureVPN", "SecureVPN-IKEv2"];
 
-const START_TIMEOUT: Duration = Duration::from_secs(20);
-const STOP_TIMEOUT: Duration = Duration::from_secs(8);
-const STATUS_POLL: Duration = Duration::from_secs(2);
+const START_TIMEOUT: Duration = Duration::from_secs(28);
+const STOP_TIMEOUT: Duration = Duration::from_secs(6);
+const EXIT_STOP_TIMEOUT: Duration = Duration::from_millis(2500);
+const STATUS_POLL: Duration = Duration::from_secs(3);
+const CLIENT_DETAIL_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+const CLIENT_FETCH_TIMEOUT: Duration = Duration::from_millis(2500);
 const UPLINK_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
 const TRANSITION_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
+const WINRT_START_OP_TIMEOUT: Duration = Duration::from_secs(12);
+const WINRT_STOP_OP_TIMEOUT: Duration = Duration::from_secs(5);
+const WINRT_CONFIG_OP_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_UPLINK_MISS_TICKS: u32 = 2;
+const MAX_IN_TRANSITION_TICKS: u32 = 6;
+const MAX_OFF_TICKS_BEFORE_RECOVER: u32 = 2;
+const MAX_RPC_ERROR_TICKS: u32 = 3;
+const AUTO_RECOVER_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// Platform-independent health tracker for the hotspot monitor loop.
+/// Prevents false disconnects on brief `InTransition` / `Unknown` Wi-Fi channel scans
+/// or single-tick adapter glitches, and coordinates bounded automatic recovery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PollObservation {
+    On,
+    InTransition,
+    Off,
+    RpcError,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PollAction {
+    Healthy,
+    WaitTransient,
+    AttemptRecovery,
+    StopFailed(&'static str),
+    StopUplinkLost,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct HotspotHealthTracker {
+    pub(crate) uplink_miss_ticks: u32,
+    pub(crate) in_transition_ticks: u32,
+    pub(crate) off_ticks: u32,
+    pub(crate) rpc_error_ticks: u32,
+    pub(crate) last_recovery_at: Option<Instant>,
+    pub(crate) recovery_attempts: u32,
+}
+
+impl HotspotHealthTracker {
+    pub(crate) fn evaluate(&mut self, uplink_up: bool, obs: PollObservation, now: Instant) -> PollAction {
+        if !uplink_up {
+            self.uplink_miss_ticks = self.uplink_miss_ticks.saturating_add(1);
+            if self.uplink_miss_ticks >= MAX_UPLINK_MISS_TICKS {
+                return PollAction::StopUplinkLost;
+            }
+            return PollAction::WaitTransient;
+        }
+        self.uplink_miss_ticks = 0;
+
+        match obs {
+            PollObservation::On => {
+                self.in_transition_ticks = 0;
+                self.off_ticks = 0;
+                self.rpc_error_ticks = 0;
+                PollAction::Healthy
+            }
+            PollObservation::InTransition => {
+                self.off_ticks = 0;
+                self.rpc_error_ticks = 0;
+                self.in_transition_ticks = self.in_transition_ticks.saturating_add(1);
+                if self.in_transition_ticks < MAX_IN_TRANSITION_TICKS {
+                    PollAction::WaitTransient
+                } else {
+                    self.request_recovery_or_fail(now, "Windows Mobile Hotspot stayed stuck in transition.")
+                }
+            }
+            PollObservation::Off => {
+                self.in_transition_ticks = 0;
+                self.rpc_error_ticks = 0;
+                self.off_ticks = self.off_ticks.saturating_add(1);
+                if self.off_ticks < MAX_OFF_TICKS_BEFORE_RECOVER {
+                    PollAction::WaitTransient
+                } else {
+                    self.request_recovery_or_fail(now, "Windows turned off the Mobile Hotspot.")
+                }
+            }
+            PollObservation::RpcError => {
+                self.rpc_error_ticks = self.rpc_error_ticks.saturating_add(1);
+                if self.rpc_error_ticks <= MAX_RPC_ERROR_TICKS {
+                    PollAction::WaitTransient
+                } else {
+                    self.request_recovery_or_fail(now, "Windows Mobile Hotspot service (icssvc) stopped responding.")
+                }
+            }
+        }
+    }
+
+    fn request_recovery_or_fail(&mut self, now: Instant, fail_msg: &'static str) -> PollAction {
+        let cooldown_ok = self
+            .last_recovery_at
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= AUTO_RECOVER_COOLDOWN);
+        if cooldown_ok && self.recovery_attempts < 3 {
+            self.last_recovery_at = Some(now);
+            self.recovery_attempts += 1;
+            self.in_transition_ticks = 0;
+            self.off_ticks = 0;
+            self.rpc_error_ticks = 0;
+            PollAction::AttemptRecovery
+        } else {
+            PollAction::StopFailed(fail_msg)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -231,7 +338,7 @@ impl HotspotManager {
         validate_start_config(&config)?;
 
         // Stop any existing worker cleanly before starting a fresh session.
-        let _ = self.stop_internal(app, false, None);
+        let _ = self.stop_internal(app, false, None, STOP_TIMEOUT);
 
         let sanitized = HotspotStartConfig {
             ssid: config.ssid.trim().to_string(),
@@ -333,7 +440,13 @@ impl HotspotManager {
     }
 
     pub fn stop_sync(&self, app: &AppHandle, reason: Option<&str>) -> Result<HotspotStatus, String> {
-        self.stop_internal(app, true, reason)
+        self.stop_internal(app, true, reason, STOP_TIMEOUT)
+    }
+
+    /// Bounded stop used on window close / process exit so an unresponsive Windows `icssvc`
+    /// can NEVER freeze the UI thread or hang app shutdown.
+    pub fn stop_sync_for_exit(&self, app: &AppHandle, reason: Option<&str>) -> Result<HotspotStatus, String> {
+        self.stop_internal(app, false, reason, EXIT_STOP_TIMEOUT)
     }
 
     fn stop_internal(
@@ -341,6 +454,7 @@ impl HotspotManager {
         app: &AppHandle,
         emit_event: bool,
         reason: Option<&str>,
+        timeout: Duration,
     ) -> Result<HotspotStatus, String> {
         let (worker, prev_ssid, prev_band) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,7 +470,7 @@ impl HotspotManager {
         };
 
         let stop_res = if let Some(w) = worker {
-            w.stop()
+            w.stop(timeout)
         } else {
             Ok(())
         };
@@ -427,22 +541,40 @@ impl Worker {
         }
     }
 
-    fn stop(mut self) -> Result<(), String> {
+    fn stop(mut self, timeout: Duration) -> Result<(), String> {
         let (reply_tx, reply_rx) = mpsc::channel();
         let delivered = self.commands.send(WorkerCommand::Stop(reply_tx)).is_ok();
-        let result = if delivered {
-            match reply_rx.recv_timeout(STOP_TIMEOUT) {
-                Ok(r) => r,
-                Err(RecvTimeoutError::Timeout) => Err("Hotspot stop timed out".into()),
-                Err(RecvTimeoutError::Disconnected) => Ok(()),
+        if !delivered {
+            if let Some(join) = self.join.take() {
+                if join.is_finished() {
+                    let _ = join.join();
+                }
             }
-        } else {
-            Ok(())
-        };
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+            return Ok(());
         }
-        result
+        match reply_rx.recv_timeout(timeout) {
+            Ok(r) => {
+                // Worker finished cleanup cleanly; safe to join without hanging.
+                if let Some(join) = self.join.take() {
+                    let _ = join.join();
+                }
+                r
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                // NEVER call blocking join() after a timeout — detach so an unresponsive
+                // Windows icssvc RPC can never freeze the UI, Disconnect, or app close.
+                let _ = self.join.take();
+                Err("Hotspot stop timed out (Windows icssvc unresponsive)".into())
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                if let Some(join) = self.join.take() {
+                    if join.is_finished() {
+                        let _ = join.join();
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -516,7 +648,9 @@ pub async fn hotspot_stop(
 #[cfg(target_os = "windows")]
 mod platform {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
     use windows::core::{GUID, HSTRING};
+    use windows_future::{AsyncStatus, IAsyncAction, IAsyncOperation};
     use windows::Networking::Connectivity::{ConnectionProfile, NetworkAdapter, NetworkInformation};
     use windows::Networking::NetworkOperators::{
         NetworkOperatorTetheringAccessPointConfiguration, NetworkOperatorTetheringManager,
@@ -529,12 +663,315 @@ mod platform {
         GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
     };
     use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR_IN};
+    use windows_sys::Win32::System::Power::{
+        SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
+    };
 
     const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
     const IF_TYPE_IEEE80211: u32 = 71;
     const IF_OPER_STATUS_UP: i32 = 1;
     const IF_OPER_STATUS_NOT_PRESENT: i32 = 6;
     const ICS_SUBNET_PREFIX: [u8; 3] = [192, 168, 137];
+    const ICSSVC_REG_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\icssvc\Settings";
+
+    fn hidden_cmd(program: &str) -> std::process::Command {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new(program);
+        cmd.creation_flags(0x08000000);
+        cmd
+    }
+
+    /// Polls a WinRT `IAsyncOperation<T>` up to `timeout`, cancelling it on expiry so a wedged
+    /// Windows `icssvc` RPC call can NEVER hang the hotspot worker or app forever.
+    fn await_winrt_op<T>(op: &IAsyncOperation<T>, timeout: Duration, label: &str) -> Result<T, String>
+    where
+        T: windows::core::RuntimeType,
+    {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match op.Status() {
+                Ok(AsyncStatus::Completed) => {
+                    return op
+                        .GetResults()
+                        .map_err(|e| format!("{label} failed: {e}"));
+                }
+                Ok(AsyncStatus::Error) => {
+                    return op
+                        .GetResults()
+                        .map_err(|e| format!("{label} failed: {e}"));
+                }
+                Ok(AsyncStatus::Canceled) => {
+                    return Err(format!("{label} was cancelled by Windows."));
+                }
+                Ok(AsyncStatus::Started) => {
+                    if Instant::now() >= deadline {
+                        let _ = op.Cancel();
+                        return Err(format!("{label} timed out after {}s (Windows icssvc busy).", timeout.as_secs()));
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(e) => return Err(format!("{label} status error: {e}")),
+                Ok(_) => {
+                    if Instant::now() >= deadline {
+                        let _ = op.Cancel();
+                        return Err(format!("{label} timed out."));
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+            }
+        }
+    }
+
+    /// Polls a WinRT `IAsyncAction` up to `timeout`, cancelling on expiry.
+    fn await_winrt_action(op: &IAsyncAction, timeout: Duration, label: &str) -> Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match op.Status() {
+                Ok(AsyncStatus::Completed) => {
+                    return op
+                        .GetResults()
+                        .map_err(|e| format!("{label} failed: {e}"));
+                }
+                Ok(AsyncStatus::Error) => {
+                    return op
+                        .GetResults()
+                        .map_err(|e| format!("{label} failed: {e}"));
+                }
+                Ok(AsyncStatus::Canceled) => {
+                    return Err(format!("{label} was cancelled by Windows."));
+                }
+                Ok(AsyncStatus::Started) => {
+                    if Instant::now() >= deadline {
+                        let _ = op.Cancel();
+                        return Err(format!("{label} timed out after {}s.", timeout.as_secs()));
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(e) => return Err(format!("{label} status error: {e}")),
+                Ok(_) => {
+                    if Instant::now() >= deadline {
+                        let _ = op.Cancel();
+                        return Err(format!("{label} timed out."));
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+            }
+        }
+    }
+
+    fn query_reg_dword(key: &str, value_name: &str) -> Option<u32> {
+        let out = hidden_cmd("reg")
+            .args(["query", key, "/v", value_name])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if let Some((_, rest)) = line.split_once("REG_DWORD") {
+                let tok = rest.trim();
+                if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+                    if let Ok(v) = u32::from_str_radix(hex, 16) {
+                        return Some(v);
+                    }
+                } else if let Ok(v) = tok.parse::<u32>() {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+
+    fn set_reg_dword(key: &str, value_name: &str, val: u32) {
+        let _ = hidden_cmd("reg")
+            .args([
+                "add",
+                key,
+                "/v",
+                value_name,
+                "/t",
+                "REG_DWORD",
+                "/d",
+                &val.to_string(),
+                "/f",
+            ])
+            .output();
+    }
+
+    fn delete_reg_value(key: &str, value_name: &str) {
+        let _ = hidden_cmd("reg")
+            .args(["delete", key, "/v", value_name, "/f"])
+            .output();
+    }
+
+    /// Disables Windows `icssvc` built-in 5-minute idle (`PeerlessTimeoutEnabled`) and
+    /// virtual-TUN NCSI (`PublicConnectionTimeout`) auto-disconnect timers while the hotspot
+    /// is active, restoring the original registry values cleanly on stop/drop.
+    struct IcssvcTimeoutGuard {
+        orig_peerless: Option<u32>,
+        orig_public: Option<u32>,
+        restored: bool,
+    }
+
+    impl IcssvcTimeoutGuard {
+        fn acquire() -> Self {
+            let orig_peerless = query_reg_dword(ICSSVC_REG_KEY, "PeerlessTimeoutEnabled");
+            let orig_public = query_reg_dword(ICSSVC_REG_KEY, "PublicConnectionTimeout");
+            // 0 = disable 5-minute idle timeout; 1440 = 24 hours NCSI public connection timeout
+            set_reg_dword(ICSSVC_REG_KEY, "PeerlessTimeoutEnabled", 0);
+            set_reg_dword(ICSSVC_REG_KEY, "PublicConnectionTimeout", 1440);
+            Self {
+                orig_peerless,
+                orig_public,
+                restored: false,
+            }
+        }
+
+        fn restore(&mut self) {
+            if self.restored {
+                return;
+            }
+            self.restored = true;
+            match self.orig_peerless {
+                Some(v) => set_reg_dword(ICSSVC_REG_KEY, "PeerlessTimeoutEnabled", v),
+                None => delete_reg_value(ICSSVC_REG_KEY, "PeerlessTimeoutEnabled"),
+            }
+            match self.orig_public {
+                Some(v) => set_reg_dword(ICSSVC_REG_KEY, "PublicConnectionTimeout", v),
+                None => delete_reg_value(ICSSVC_REG_KEY, "PublicConnectionTimeout"),
+            }
+        }
+    }
+
+    impl Drop for IcssvcTimeoutGuard {
+        fn drop(&mut self) {
+            self.restore();
+        }
+    }
+
+    /// Prevents laptop Modern Standby / Sleep from dropping the Wi-Fi SoftAP while sharing VPN
+    /// (display may still sleep normally to save battery).
+    struct SystemAwakeGuard(bool);
+
+    impl SystemAwakeGuard {
+        fn acquire() -> Self {
+            let ok = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) != 0 };
+            Self(ok)
+        }
+
+        fn release(&mut self) {
+            if self.0 {
+                self.0 = false;
+                unsafe {
+                    SetThreadExecutionState(ES_CONTINUOUS);
+                }
+            }
+        }
+    }
+
+    impl Drop for SystemAwakeGuard {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    /// Cleanly cycles the Windows Mobile Hotspot service (`icssvc`) within bounded time
+    /// to clear wedged ICS NAT / SoftAP / RPC locks after an unexpected disconnect.
+    fn reset_icssvc_service_bounded(logger: &Logger) {
+        logger(
+            "info",
+            "Resetting Windows Mobile Hotspot service (icssvc) to clear stuck Wi-Fi state...".into(),
+        );
+        let _ = hidden_cmd("sc").args(["stop", "icssvc"]).output();
+        let stop_deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < stop_deadline {
+            if let Ok(out) = hidden_cmd("sc").args(["query", "icssvc"]).output() {
+                let s = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+                if s.contains("STOPPED") {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+
+        let _ = hidden_cmd("sc").args(["start", "icssvc"]).output();
+        let start_deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < start_deadline {
+            if let Ok(out) = hidden_cmd("sc").args(["query", "icssvc"]).output() {
+                let s = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+                if s.contains("RUNNING") {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    /// Fetches connected client MACs/hostnames on a single-flight helper thread with a strict
+    /// 2.5s timeout so a busy `icssvc` RPC server (under 4-8 clients) can NEVER stall our worker.
+    fn fetch_clients_bounded(
+        uplink_name: &str,
+        in_flight: &Arc<AtomicBool>,
+    ) -> Option<(u32, Vec<HotspotClient>)> {
+        if in_flight
+            .compare_exchange(false, true, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
+            .is_err()
+        {
+            return None;
+        }
+        let uplink = uplink_name.to_string();
+        let flag = Arc::clone(in_flight);
+        let (tx, rx) = mpsc::channel();
+        let spawn_ok = std::thread::Builder::new()
+            .name("secure-vpn-hs-clients".into())
+            .spawn(move || {
+                let _apt = WinRtApartment::enter();
+                let res = (|| -> Option<(u32, Vec<HotspotClient>)> {
+                    let adapter = enumerate_adapters()
+                        .into_iter()
+                        .find(|a| a.friendly_name.eq_ignore_ascii_case(&uplink))?;
+                    let profile = find_connection_profile(&adapter).ok()?;
+                    let mgr = NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile).ok()?;
+                    let count = mgr.ClientCount().unwrap_or(0);
+                    let mut list = Vec::new();
+                    if count > 0 {
+                        if let Ok(clients) = mgr.GetTetheringClients() {
+                            for client in clients {
+                                let mac = client
+                                    .MacAddress()
+                                    .map(|m| m.to_string())
+                                    .unwrap_or_default();
+                                let mut hosts = Vec::new();
+                                if let Ok(names) = client.HostNames() {
+                                    for host in names {
+                                        if let Ok(display) = host.DisplayName() {
+                                            let s = display.to_string();
+                                            if !s.is_empty() && !hosts.contains(&s) {
+                                                hosts.push(s);
+                                            }
+                                        }
+                                    }
+                                }
+                                list.push(HotspotClient { mac, hosts });
+                            }
+                        }
+                    }
+                    Some((count, list))
+                })();
+                flag.store(false, AtomicOrdering::SeqCst);
+                let _ = tx.send(res);
+            })
+            .is_ok();
+
+        if !spawn_ok {
+            in_flight.store(false, AtomicOrdering::SeqCst);
+            return None;
+        }
+
+        rx.recv_timeout(CLIENT_FETCH_TIMEOUT).ok().flatten()
+    }
 
     struct WinRtApartment(bool);
     impl WinRtApartment {
@@ -1036,6 +1473,8 @@ mod platform {
         manager: NetworkOperatorTetheringManager,
         original: NetworkOperatorTetheringAccessPointConfiguration,
         restore_no_connections_timeout: bool,
+        timeout_guard: IcssvcTimeoutGuard,
+        awake_guard: SystemAwakeGuard,
         config: HotspotStartConfig,
         uplink_name: String,
         sharing_mode: String,
@@ -1048,6 +1487,8 @@ mod platform {
         clients: u32,
         max_clients: u32,
         devices: Vec<HotspotClient>,
+        client_fetch_in_flight: Arc<AtomicBool>,
+        last_client_detail_fetch: Instant,
         cleanup_done: bool,
     }
 
@@ -1106,7 +1547,7 @@ mod platform {
             return Ok(());
         }
         if let Ok(op) = manager.StopTetheringAsync() {
-            let _ = op.get();
+            let _ = await_winrt_op(&op, WINRT_STOP_OP_TIMEOUT, "Stop Mobile Hotspot");
         }
         let deadline = Instant::now() + TRANSITION_WAIT_TIMEOUT;
         loop {
@@ -1121,11 +1562,39 @@ mod platform {
         }
     }
 
+    fn create_tethering_manager(
+        uplink: &AdapterInfo,
+        profile: &ConnectionProfile,
+        adapter_id: Option<&str>,
+    ) -> Result<NetworkOperatorTetheringManager, String> {
+        let target_adapter = match adapter_id {
+            Some(id) if !id.is_empty() => {
+                let guid = parse_guid(id)?;
+                Some(resolve_target_wifi_adapter(guid)?)
+            }
+            _ => None,
+        };
+        match target_adapter {
+            Some(adapter) => NetworkOperatorTetheringManager::CreateFromConnectionProfileWithTargetAdapter(
+                profile,
+                &adapter,
+            )
+            .map_err(|e| format!("Windows rejected the selected Wi-Fi adapter for hotspot: {e}")),
+            None => NetworkOperatorTetheringManager::CreateFromConnectionProfile(profile)
+                .map_err(|e| format!("Failed to initialize Windows Mobile Hotspot on '{}': {e}", uplink.friendly_name)),
+        }
+    }
+
     impl Session {
         fn start(config: &HotspotStartConfig, logger: &Logger) -> Result<Self, String> {
             if !check_icssvc_not_disabled() {
                 return Err("Windows Mobile Hotspot Service (icssvc) is disabled. Enable it in Windows Services (services.msc) and retry.".into());
             }
+
+            // Override Windows icssvc 5-minute Peerless & NCSI PublicConnection timeouts BEFORE
+            // starting tethering, and keep laptop system/Wi-Fi awake while sharing VPN.
+            let timeout_guard = IcssvcTimeoutGuard::acquire();
+            let awake_guard = SystemAwakeGuard::acquire();
 
             let (uplink, profile) = wait_for_vpn_uplink_and_profile()?;
             let capability = NetworkOperatorTetheringManager::GetTetheringCapabilityFromConnectionProfile(&profile)
@@ -1137,37 +1606,29 @@ mod platform {
                     .unwrap_or_else(|| format!("Windows tethering is unavailable ({label}).")));
             }
 
-            let target_adapter = match config.adapter_id.as_deref() {
-                Some(id) if !id.is_empty() => {
-                    let guid = parse_guid(id)?;
-                    Some(resolve_target_wifi_adapter(guid)?)
-                }
-                _ => None,
-            };
+            let manager = create_tethering_manager(&uplink, &profile, config.adapter_id.as_deref())?;
 
-            let manager = match target_adapter {
-                Some(adapter) => NetworkOperatorTetheringManager::CreateFromConnectionProfileWithTargetAdapter(
-                    &profile,
-                    &adapter,
-                )
-                .map_err(|e| format!("Windows rejected the selected Wi-Fi adapter for hotspot: {e}"))?,
-                None => NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile)
-                    .map_err(|e| format!("Failed to initialize Windows Mobile Hotspot on '{}': {e}", uplink.friendly_name))?,
-            };
-
-            // If Windows already had an active Mobile Hotspot (e.g. manually started on Ethernet),
-            // cleanly stop it first so we re-bind ICS uplink directly to our VPN TUN profile!
+            // If Windows already had an active or stuck Mobile Hotspot, stop it cleanly first so
+            // ICS re-binds directly to our VPN TUN profile (resetting icssvc if stop fails).
             let current_state = manager
                 .TetheringOperationalState()
                 .map_err(|e| format!("Failed to check Windows hotspot state: {e}"))?;
-            if current_state != TetheringOperationalState::Off {
+            let manager = if current_state != TetheringOperationalState::Off {
                 logger(
                     "info",
                     "Detected an existing Windows Mobile Hotspot; restarting it on the VPN tunnel uplink...".into(),
                 );
-                stop_tethering_and_wait(&manager)?;
-                std::thread::sleep(Duration::from_millis(650));
-            }
+                if stop_tethering_and_wait(&manager).is_err() {
+                    reset_icssvc_service_bounded(logger);
+                    let (u2, p2) = wait_for_vpn_uplink_and_profile()?;
+                    create_tethering_manager(&u2, &p2, config.adapter_id.as_deref())?
+                } else {
+                    std::thread::sleep(Duration::from_millis(650));
+                    manager
+                }
+            } else {
+                manager
+            };
 
             let original_raw = manager
                 .GetCurrentAccessPointConfiguration()
@@ -1188,6 +1649,8 @@ mod platform {
                 manager,
                 original,
                 restore_no_connections_timeout,
+                timeout_guard,
+                awake_guard,
                 config: config.clone(),
                 uplink_name: uplink.friendly_name,
                 sharing_mode,
@@ -1200,6 +1663,8 @@ mod platform {
                 clients: 0,
                 max_clients,
                 devices: Vec::new(),
+                client_fetch_in_flight: Arc::new(AtomicBool::new(false)),
+                last_client_detail_fetch: Instant::now() - CLIENT_DETAIL_REFRESH_INTERVAL,
                 cleanup_done: false,
             };
 
@@ -1210,6 +1675,14 @@ mod platform {
                     Err(err)
                 }
             }
+        }
+
+        fn reacquire_manager(&mut self) -> Result<(), String> {
+            let (uplink, profile) = wait_for_vpn_uplink_and_profile()?;
+            self.uplink_name = uplink.friendly_name.clone();
+            self.manager = create_tethering_manager(&uplink, &profile, self.config.adapter_id.as_deref())?;
+            let _ = NetworkOperatorTetheringManager::DisableNoConnectionsTimeout();
+            Ok(())
         }
 
         fn apply_auto_ap_config(&mut self) -> Result<(), String> {
@@ -1224,11 +1697,11 @@ mod platform {
             let _ = ap.SetBand(TetheringWiFiBand::Auto);
             self.configured_band = "auto".to_string();
 
-            self.manager
+            let op = self
+                .manager
                 .ConfigureAccessPointAsync(&ap)
-                .map_err(|e| format!("Failed to apply hotspot SSID/password: {e}"))?
-                .get()
-                .map_err(|e| format!("Windows rejected hotspot SSID/password configuration: {e}"))?;
+                .map_err(|e| format!("Failed to apply hotspot SSID/password: {e}"))?;
+            await_winrt_action(&op, WINRT_CONFIG_OP_TIMEOUT, "Configure Hotspot AP")?;
             Ok(())
         }
 
@@ -1245,29 +1718,31 @@ mod platform {
                 );
             }
 
-            let mut status = self.invoke_start_tethering()?;
+            let first_attempt = self.invoke_start_tethering().and_then(|st| {
+                if st == TetheringOperationStatus::Success {
+                    self.await_ready()
+                } else {
+                    Err(friendly_start_error(st, &self.sharing_mode))
+                }
+            });
 
-            // Retry once after a brief settle if the radio was transitioning or syncing STA+AP channels.
-            if matches!(
-                status,
-                TetheringOperationStatus::OperationInProgress
-                    | TetheringOperationStatus::BandInterference
-                    | TetheringOperationStatus::WiFiDeviceOff
-            ) {
+            if let Err(first_err) = first_attempt {
+                // If Windows icssvc was stuck from an earlier drop (causing instant re-disconnect)
+                // or the Wi-Fi radio was mid-transition, cleanly recycle icssvc and retry ONCE.
                 logger(
-                    "info",
-                    format!("Wi-Fi driver returned {status:?}; retrying hotspot start cleanly in 1.2s..."),
+                    "warning",
+                    format!("Initial hotspot start failed ({first_err}); recycling icssvc and retrying cleanly..."),
                 );
-                std::thread::sleep(Duration::from_millis(1200));
-                let _ = self.apply_auto_ap_config();
-                status = self.invoke_start_tethering()?;
+                reset_icssvc_service_bounded(logger);
+                self.reacquire_manager()?;
+                self.apply_auto_ap_config()?;
+                let status = self.invoke_start_tethering()?;
+                if status != TetheringOperationStatus::Success {
+                    return Err(friendly_start_error(status, &self.sharing_mode));
+                }
+                self.await_ready()?;
             }
 
-            if status != TetheringOperationStatus::Success {
-                return Err(friendly_start_error(status, &self.sharing_mode));
-            }
-
-            self.await_ready()?;
             if self.sharing_mode == "wifi-repeater" {
                 if let Some(sta_idx) = self.wifi_sta_if_index {
                     ensure_wifi_sta_forwarding_disabled(sta_idx);
@@ -1277,17 +1752,16 @@ mod platform {
                     );
                 }
             }
-            self.refresh_clients();
+            self.refresh_clients(true);
             Ok(())
         }
 
         fn invoke_start_tethering(&self) -> Result<TetheringOperationStatus, String> {
-            let result = self
+            let op = self
                 .manager
                 .StartTetheringAsync()
-                .map_err(|e| format!("Windows rejected Mobile Hotspot start request: {e}"))?
-                .get()
-                .map_err(|e| format!("Windows Mobile Hotspot failed to start: {e}"))?;
+                .map_err(|e| format!("Windows rejected Mobile Hotspot start request: {e}"))?;
+            let result = await_winrt_op(&op, WINRT_START_OP_TIMEOUT, "Start Mobile Hotspot")?;
             result
                 .Status()
                 .map_err(|e| format!("Could not read hotspot start status: {e}"))
@@ -1345,30 +1819,31 @@ mod platform {
             }
         }
 
-        fn refresh_clients(&mut self) {
-            self.clients = self.manager.ClientCount().unwrap_or(0);
-            let mut list = Vec::new();
-            if let Ok(clients) = self.manager.GetTetheringClients() {
-                for client in clients {
-                    let mac = client
-                        .MacAddress()
-                        .map(|m| m.to_string())
-                        .unwrap_or_default();
-                    let mut hosts = Vec::new();
-                    if let Ok(names) = client.HostNames() {
-                        for host in names {
-                            if let Ok(display) = host.DisplayName() {
-                                let s = display.to_string();
-                                if !s.is_empty() && !hosts.contains(&s) {
-                                    hosts.push(s);
-                                }
-                            }
-                        }
-                    }
-                    list.push(HotspotClient { mac, hosts });
+        fn refresh_clients(&mut self, force_details: bool) {
+            let quick_count = self.manager.ClientCount().unwrap_or(self.clients);
+            let count_changed = quick_count != self.clients;
+            let interval_due = self.last_client_detail_fetch.elapsed() >= CLIENT_DETAIL_REFRESH_INTERVAL;
+
+            if quick_count == 0 {
+                self.clients = 0;
+                self.devices.clear();
+                self.last_client_detail_fetch = Instant::now();
+                return;
+            }
+
+            self.clients = quick_count;
+            // Avoid hammering icssvc RPC every poll with GetTetheringClients()/HostNames()
+            // when multiple devices are connected — only fetch details on count change or every 15s,
+            // bounded by a strict 2.5s timeout so a busy icssvc can NEVER stall the worker or app!
+            if force_details || count_changed || interval_due {
+                if let Some((cnt, list)) =
+                    fetch_clients_bounded(&self.uplink_name, &self.client_fetch_in_flight)
+                {
+                    self.clients = cnt;
+                    self.devices = list;
+                    self.last_client_detail_fetch = Instant::now();
                 }
             }
-            self.devices = list;
         }
 
         fn status(&self) -> HotspotStatus {
@@ -1400,6 +1875,7 @@ mod platform {
             let mut last_clients = self.clients;
             let mut last_devices = self.devices.clone();
             let mut last_gateway = self.gateway.clone();
+            let mut health = HotspotHealthTracker::default();
 
             loop {
                 match commands.recv_timeout(STATUS_POLL) {
@@ -1415,33 +1891,24 @@ mod platform {
                     }
                 }
 
-                // Zero-leak guard: if the VPN TUN adapter disappeared, immediately close hotspot!
-                if !self.uplink_still_up() {
-                    logger(
-                        "warning",
-                        format!(
-                            "VPN tunnel '{}' disconnected — stopping Wi-Fi Hotspot immediately to prevent unfiltered traffic leak.",
-                            self.uplink_name
-                        ),
-                    );
-                    let _ = self.cleanup();
-                    publisher(HotspotStatus {
-                        state: HotspotLifecycleState::Stopped,
-                        ssid: self.config.ssid.clone(),
-                        band: self.configured_band.clone(),
-                        message: Some("VPN tunnel closed — hotspot stopped automatically to prevent leaks.".into()),
-                        updated_at: now_ms(),
-                        ..HotspotStatus::default()
-                    });
-                    return;
-                }
+                let uplink_up = self.uplink_still_up();
+                let obs = if !uplink_up {
+                    PollObservation::Off
+                } else {
+                    match self.manager.TetheringOperationalState() {
+                        Ok(TetheringOperationalState::On) => PollObservation::On,
+                        Ok(TetheringOperationalState::Off) => PollObservation::Off,
+                        Ok(_) => PollObservation::InTransition,
+                        Err(_) => PollObservation::RpcError,
+                    }
+                };
 
-                match self.manager.TetheringOperationalState() {
-                    Ok(TetheringOperationalState::On) => {
+                match health.evaluate(uplink_up, obs, Instant::now()) {
+                    PollAction::Healthy => {
                         if self.ap_adapter.is_none() || self.gateway.is_none() {
                             self.detect_ap_adapter_and_gateway();
                         }
-                        self.refresh_clients();
+                        self.refresh_clients(false);
                         if self.clients != last_clients
                             || self.devices != last_devices
                             || self.gateway != last_gateway
@@ -1452,29 +1919,86 @@ mod platform {
                             publisher(self.status());
                         }
                     }
-                    Ok(other) => {
+                    PollAction::WaitTransient => {
+                        // Tolerate brief Wi-Fi channel scans, InTransition handshakes, or
+                        // transient icssvc/IPHelper blips without killing the hotspot.
+                    }
+                    PollAction::AttemptRecovery => {
                         logger(
                             "warning",
-                            format!("Windows turned off the Mobile Hotspot (state: {other:?})."),
+                            format!(
+                                "Windows hotspot dropped unexpectedly while VPN '{}' is still active — auto-recovering cleanly...",
+                                self.uplink_name
+                            ),
+                        );
+                        reset_icssvc_service_bounded(logger);
+                        let recovered = self
+                            .reacquire_manager()
+                            .and_then(|()| self.apply_auto_ap_config())
+                            .and_then(|()| self.invoke_start_tethering())
+                            .and_then(|st| {
+                                if st == TetheringOperationStatus::Success {
+                                    self.await_ready()
+                                } else {
+                                    Err(friendly_start_error(st, &self.sharing_mode))
+                                }
+                            });
+                        match recovered {
+                            Ok(()) => {
+                                if self.sharing_mode == "wifi-repeater" {
+                                    if let Some(sta_idx) = self.wifi_sta_if_index {
+                                        ensure_wifi_sta_forwarding_disabled(sta_idx);
+                                    }
+                                }
+                                self.refresh_clients(true);
+                                last_clients = self.clients;
+                                last_devices = self.devices.clone();
+                                last_gateway = self.gateway.clone();
+                                logger("info", "Wi-Fi VPN Hotspot auto-recovered successfully.".into());
+                                publisher(self.status());
+                            }
+                            Err(err) => {
+                                logger("warning", format!("Hotspot auto-recovery failed: {err}"));
+                                let _ = self.cleanup();
+                                publisher(HotspotStatus {
+                                    state: HotspotLifecycleState::Failed,
+                                    ssid: self.config.ssid.clone(),
+                                    band: self.configured_band.clone(),
+                                    message: Some(format!("Hotspot disconnected by Windows ({err}).")),
+                                    updated_at: now_ms(),
+                                    ..HotspotStatus::default()
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    PollAction::StopUplinkLost => {
+                        logger(
+                            "warning",
+                            format!(
+                                "VPN tunnel '{}' disconnected — stopping Wi-Fi Hotspot immediately to prevent unfiltered traffic leak.",
+                                self.uplink_name
+                            ),
                         );
                         let _ = self.cleanup();
                         publisher(HotspotStatus {
                             state: HotspotLifecycleState::Stopped,
                             ssid: self.config.ssid.clone(),
                             band: self.configured_band.clone(),
-                            message: Some("Windows turned off the Mobile Hotspot.".into()),
+                            message: Some("VPN tunnel closed — hotspot stopped automatically to prevent leaks.".into()),
                             updated_at: now_ms(),
                             ..HotspotStatus::default()
                         });
                         return;
                     }
-                    Err(e) => {
+                    PollAction::StopFailed(reason) => {
+                        logger("warning", reason.to_string());
                         let _ = self.cleanup();
                         publisher(HotspotStatus {
-                            state: HotspotLifecycleState::Failed,
+                            state: HotspotLifecycleState::Stopped,
                             ssid: self.config.ssid.clone(),
                             band: self.configured_band.clone(),
-                            message: Some(format!("Lost hotspot status from Windows: {e}")),
+                            message: Some(reason.to_string()),
                             updated_at: now_ms(),
                             ..HotspotStatus::default()
                         });
@@ -1494,13 +2018,15 @@ mod platform {
             if let Err(e) = stop_tethering_and_wait(&self.manager) {
                 errs.push(e);
             }
-            // Restore the user's previous Windows Mobile Hotspot SSID/password/band.
+            // Restore the user's previous Windows Mobile Hotspot SSID/password/band with strict timeout.
             if let Ok(op) = self.manager.ConfigureAccessPointAsync(&self.original) {
-                let _ = op.get();
+                let _ = await_winrt_action(&op, WINRT_CONFIG_OP_TIMEOUT, "Restore Hotspot AP");
             }
             if self.restore_no_connections_timeout {
                 let _ = NetworkOperatorTetheringManager::EnableNoConnectionsTimeout();
             }
+            self.timeout_guard.restore();
+            self.awake_guard.release();
             if errs.is_empty() {
                 Ok(())
             } else {
@@ -1597,6 +2123,44 @@ mod tests {
 
         let bad_band = HotspotStartConfig { band: "6ghz".into(), ..ok };
         assert!(validate_start_config(&bad_band).is_err());
+    }
+
+    #[test]
+    fn health_tracker_tolerates_transient_transitions_and_recovers_cleanly() {
+        let mut tracker = HotspotHealthTracker::default();
+        let t0 = Instant::now();
+
+        // Brief InTransition ticks (Wi-Fi channel scan / client join) must NOT kill hotspot
+        for _ in 0..(MAX_IN_TRANSITION_TICKS - 1) {
+            assert_eq!(
+                tracker.evaluate(true, PollObservation::InTransition, t0),
+                PollAction::WaitTransient
+            );
+        }
+        // Returning to On resets counters completely
+        assert_eq!(tracker.evaluate(true, PollObservation::On, t0), PollAction::Healthy);
+        assert_eq!(tracker.in_transition_ticks, 0);
+
+        // Single uplink miss is debounced; sustained loss stops immediately for zero-leak
+        assert_eq!(
+            tracker.evaluate(false, PollObservation::Off, t0),
+            PollAction::WaitTransient
+        );
+        assert_eq!(
+            tracker.evaluate(false, PollObservation::Off, t0),
+            PollAction::StopUplinkLost
+        );
+
+        // Unexpected Off while VPN uplink is still healthy triggers bounded auto-recovery
+        let mut rec = HotspotHealthTracker::default();
+        assert_eq!(rec.evaluate(true, PollObservation::Off, t0), PollAction::WaitTransient);
+        assert_eq!(rec.evaluate(true, PollObservation::Off, t0), PollAction::AttemptRecovery);
+        // Immediate second failure inside cooldown stops instead of spinning forever
+        assert_eq!(rec.evaluate(true, PollObservation::Off, t0), PollAction::WaitTransient);
+        assert!(matches!(
+            rec.evaluate(true, PollObservation::Off, t0),
+            PollAction::StopFailed(_)
+        ));
     }
 
     #[cfg(target_os = "windows")]

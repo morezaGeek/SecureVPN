@@ -301,6 +301,9 @@ export default function HotspotScreen() {
         : prereqs?.internetAdapter
     const modeInfo = sharingModeMeta(currentSharingMode, currentInternetAdapter)
     const visibleError = actionError || (hotspotStatus.state === 'failed' ? hotspotStatus.message : null)
+    const stoppedNotice = !visibleError && hotspotStatus.state === 'stopped' && hotspotStatus.message && hotspotStatus.message !== 'Stopped by user'
+        ? hotspotStatus.message
+        : null
 
     return (
         <div className="settings-screen" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-md)' }}>
@@ -479,8 +482,8 @@ export default function HotspotScreen() {
                 </div>
             )}
 
-            {/* Live Error Announcement */}
-            <div role="status" aria-live="polite" style={{ minHeight: visibleError ? 'auto' : 0 }}>
+            {/* Live Error / Notice Announcement */}
+            <div role="status" aria-live="polite" style={{ minHeight: (visibleError || stoppedNotice) ? 'auto' : 0 }}>
                 {visibleError && (
                     <div
                         style={{
@@ -498,6 +501,25 @@ export default function HotspotScreen() {
                     >
                         <XCircle size={16} style={{ flexShrink: 0, marginTop: '2px' }} aria-hidden="true" />
                         <span>{visibleError}</span>
+                    </div>
+                )}
+                {stoppedNotice && (
+                    <div
+                        style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '8px',
+                            padding: '10px 14px',
+                            borderRadius: '10px',
+                            background: 'rgba(245, 158, 11, 0.12)',
+                            border: '1px solid rgba(245, 158, 11, 0.35)',
+                            color: '#fcd34d',
+                            fontSize: '0.82rem',
+                            lineHeight: 1.45
+                        }}
+                    >
+                        <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} aria-hidden="true" />
+                        <span>{stoppedNotice}</span>
                     </div>
                 )}
             </div>

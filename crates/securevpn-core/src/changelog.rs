@@ -12,6 +12,17 @@ pub struct ChangelogEntry {
 
 pub const CHANGELOG: &[ChangelogEntry] = &[
     ChangelogEntry {
+        version: "2.1.1",
+        date: "2026-12-31",
+        title: "Wi-Fi Hotspot Laptop Stability Fix (No 5-Min Drops / No Multi-Client Hang) + Fresh Cores & GEO",
+        items: &[
+            ("FIXED", "Eliminated ~5-minute Windows Wi-Fi Hotspot drops on laptops (icssvc PeerlessTimeoutEnabled/PublicConnectionTimeout override + keep-awake guard)."),
+            ("FIXED", "Eliminated instant hotspot re-disconnects (debounced InTransition Wi-Fi scans + automatic icssvc service reset & recovery)."),
+            ("FIXED", "Eliminated app freezes with 4-8 connected hotspot clients (bounded WinRT timeouts, non-blocking shutdown, single-flight client refresh, O(1) Clash /traffic streaming)."),
+            ("CORES", "Updated sing-box-lx to 1.14.12-lx.65 and all 18 Iran GEO .srs rule-sets to 202612301220."),
+        ],
+    },
+    ChangelogEntry {
         version: "2.1.0",
         date: "2026-12-29",
         title: "OpenVPN Support + Full Linux Edition (Debian .deb & RedHat .rpm, Headless & Desktop)",

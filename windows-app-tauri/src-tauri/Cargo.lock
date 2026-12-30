@@ -3582,7 +3582,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "secure-vpn"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "chrono",
  "env_logger",
@@ -3607,13 +3607,14 @@ dependencies = [
  "url",
  "webview2-com",
  "windows",
+ "windows-future",
  "windows-sys 0.61.2",
  "zip",
 ]
 
 [[package]]
 name = "securevpn-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

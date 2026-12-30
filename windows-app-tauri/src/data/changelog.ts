@@ -16,6 +16,34 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     {
+        version: '2.1.1',
+        date: '2026-12-31',
+        titleEn: 'Wi-Fi Hotspot Laptop Stability Fix (No 5-Min Drops / No Multi-Client Hang) + Fresh Cores & GEO',
+        titleFa: 'رفع قطعی ۵ دقیقه‌ای و هنگ هات‌اسپات وای‌فای با چند دستگاه + آخرین هسته‌ها و GEO',
+        items: [
+            {
+                tag: 'fixed',
+                en: 'Fixed Windows Wi-Fi VPN Hotspot dropping after ~5 minutes on laptops by overriding icssvc PeerlessTimeoutEnabled & PublicConnectionTimeout registry timers (restored cleanly on stop) and keeping the system/Wi-Fi awake while sharing.',
+                fa: 'رفع مشکل قطع شدن خودکار هات‌اسپات پس از ~۵ دقیقه روی لپ‌تاپ‌ها با غیرفعال‌سازی مستقیم تایمرهای رجیستری icssvc و جلوگیری از Sleep سیستم حین اشتراک‌گذاری.'
+            },
+            {
+                tag: 'fixed',
+                en: 'Fixed instant re-disconnect on hotspot restart: debounced transient InTransition/Unknown Wi-Fi channel transitions and added automatic icssvc service reset & self-recovery when Windows drops the hotspot.',
+                fa: 'رفع قطعی فوری هنگام اتصال مجدد هات‌اسپات با تحمل نوسان‌های موقت InTransition و ریست/ریکاوری خودکار سرویس icssvc ویندوز.'
+            },
+            {
+                tag: 'fixed',
+                en: 'Eliminated app freezes with 4–8 connected hotspot clients: added strict timeouts on all WinRT hotspot operations, detached non-blocking stop, bounded single-flight client polling, and replaced heavy /connections polling with O(1) Clash /traffic streaming.',
+                fa: 'رفع کامل هنگ برنامه هنگام اتصال هم‌زمان ۴ تا ۸ دستگاه: اعمال تایم‌اوت روی تمام فراخوانی‌های WinRT/icssvc، توقف غیرمسدودکننده، و جایگزینی خواندن سنگین /connections با استریم فوق‌سبک /traffic.'
+            },
+            {
+                tag: 'cores',
+                en: 'Updated bundled sing-box-lx to 1.14.12-lx.65 and all 18 Iran GEO/Security .srs rule-sets to 202612301220 (alongside Xray-core 26.12.22 & OpenVPN 2.7.10).',
+                fa: 'به‌روزرسانی هسته باندل‌شده sing-box-lx به 1.14.12-lx.65 و هر ۱۸ فایل GEO/امنیتی ایران به 202612301220.'
+            }
+        ]
+    },
+    {
         version: '2.1.0',
         date: '2026-12-29',
         titleEn: 'OpenVPN Support & Full Linux Edition (Debian .deb / RedHat .rpm, Headless & Desktop)',

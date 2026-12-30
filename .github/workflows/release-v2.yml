@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
 
 env:
-  VERSION: "2.1.0"
-  SINGBOX_TAG: "v1.14.11-lx.62"
-  SINGBOX_VER: "1.14.11-lx.62"
+  VERSION: "2.1.1"
+  SINGBOX_TAG: "v1.14.12-lx.65"
+  SINGBOX_VER: "1.14.12-lx.65"
   XRAY_TAG: "v26.12.22"
   OPENVPN_MSI_URL: "https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi"
   OPENVPN_MSI_SHA256: "77b20c83628280422ca04d8979ff61e5871592283231b258eec63afd1e8f3bc3"

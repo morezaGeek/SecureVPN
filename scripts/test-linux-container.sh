@@ -8,7 +8,7 @@ FMT="${1:?Usage: test-linux-container.sh <deb|rpm> <pkg_path>}"
 PKG_PATH="${2:?Missing package path}"
 
 echo "================================================================="
-echo " Secure VPN v2.1.0 Linux E2E Suite (${FMT}) on $(cat /etc/os-release | grep PRETTY_NAME | cut -d= -f2)"
+echo " Secure VPN v2.1.1 Linux E2E Suite (${FMT}) on $(cat /etc/os-release | grep PRETTY_NAME | cut -d= -f2)"
 echo "================================================================="
 
 # 1. Install package + system test dependencies
@@ -45,7 +45,7 @@ fi
 echo "--- [2/8] CLI Version, Changelog, Settings & System Proxy Env ---"
 VER_OUT="$(secure-vpn version)"
 echo "$VER_OUT"
-echo "$VER_OUT" | grep -q "2.1.0"
+echo "$VER_OUT" | grep -q "2.1.1"
 secure-vpn changelog | grep -q "OpenVPN"
 secure-vpn config set bypass-iran true
 secure-vpn config set block-ads true
@@ -247,7 +247,7 @@ echo "--- [8/8] LIVE Mock Self-Update (.deb/.rpm) + SHA-256 Tamper Rejection ---
 UPD_DIR="/tmp/svpn-mock-upd"
 rm -rf "$UPD_DIR"
 mkdir -p "$UPD_DIR"
-NEXT_VER="2.1.1"
+NEXT_VER="2.1.2"
 ARCH_NOW="$(uname -m)"
 if [ "$FMT" = "deb" ]; then
     DEB_ARCH="amd64"

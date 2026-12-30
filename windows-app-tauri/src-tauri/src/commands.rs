@@ -152,7 +152,7 @@ pub fn shutdown_cleanup_sync(app: &AppHandle) {
     if let Some(hs) = app.try_state::<crate::hotspot::HotspotManager>() {
         hs.clear_reconnect_intent();
         if hs.is_active() {
-            let _ = hs.stop_sync(app, Some("Secure VPN closing"));
+            let _ = hs.stop_sync_for_exit(app, Some("Secure VPN closing"));
         }
     }
     crate::system_proxy::restore_system_proxy();
@@ -989,6 +989,7 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
             let vpn_state_arc = state.vpn_state.clone();
             let app_stats = app.clone();
             let is_ikev2_stats = is_ikev2;
+            let uses_singbox_stats = uses_singbox;
             tokio::spawn(async move {
                 let start_time = std::time::Instant::now();
                 let mut last_upload: u64 = 0;
@@ -1001,7 +1002,77 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                 let mut pending_hist_sec: u64 = 0;
                 let mut last_hist_flush = std::time::Instant::now();
 
-                let initial_net_bytes = get_windows_network_bytes();
+                // Lightweight O(1) Clash API `/traffic` stream (~25 bytes/sec instead of multi-MB
+                // `/connections` JSON arrays that caused CPU/lock stalls when 4+ hotspot devices connected).
+                let stream_dl_total = Arc::new(AtomicU64::new(0));
+                let stream_ul_total = Arc::new(AtomicU64::new(0));
+                let stream_dl_rate = Arc::new(AtomicU64::new(0));
+                let stream_ul_rate = Arc::new(AtomicU64::new(0));
+                let stream_active = Arc::new(AtomicBool::new(false));
+                if uses_singbox_stats {
+                    let is_run_t = is_running_stats.clone();
+                    let sess_t = session_stats.clone();
+                    let dl_tot = stream_dl_total.clone();
+                    let ul_tot = stream_ul_total.clone();
+                    let dl_r = stream_dl_rate.clone();
+                    let ul_r = stream_ul_rate.clone();
+                    let s_act = stream_active.clone();
+                    tokio::spawn(async move {
+                        let Ok(client) = reqwest::Client::builder()
+                            .no_proxy()
+                            .connect_timeout(std::time::Duration::from_secs(2))
+                            .build()
+                        else {
+                            return;
+                        };
+                        while is_run_t.load(Ordering::SeqCst) && sess_t.load(Ordering::SeqCst) == session {
+                            match client.get("http://127.0.0.1:9090/traffic").send().await {
+                                Ok(mut resp) if resp.status().is_success() => {
+                                    s_act.store(true, Ordering::SeqCst);
+                                    let mut buf = String::new();
+                                    while is_run_t.load(Ordering::SeqCst) && sess_t.load(Ordering::SeqCst) == session {
+                                        match tokio::time::timeout(
+                                            std::time::Duration::from_secs(4),
+                                            resp.chunk(),
+                                        ).await {
+                                            Ok(Ok(Some(chunk))) => {
+                                                buf.push_str(&String::from_utf8_lossy(&chunk));
+                                                while let Some(pos) = buf.find('\n') {
+                                                    let line = buf[..pos].trim().to_string();
+                                                    buf.drain(..=pos);
+                                                    if line.is_empty() {
+                                                        continue;
+                                                    }
+                                                    if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                                                        let up = val.get("up").and_then(Value::as_u64).unwrap_or(0);
+                                                        let down = val.get("down").and_then(Value::as_u64).unwrap_or(0);
+                                                        ul_r.store(up, Ordering::Relaxed);
+                                                        dl_r.store(down, Ordering::Relaxed);
+                                                        ul_tot.fetch_add(up, Ordering::Relaxed);
+                                                        dl_tot.fetch_add(down, Ordering::Relaxed);
+                                                    }
+                                                }
+                                                if buf.len() > 8192 {
+                                                    buf.clear();
+                                                }
+                                            }
+                                            _ => break,
+                                        }
+                                    }
+                                    s_act.store(false, Ordering::SeqCst);
+                                }
+                                _ => {}
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        }
+                    });
+                }
+
+                let initial_net_bytes = if !uses_singbox_stats && !is_ikev2_stats && !is_proxy_mode {
+                    tokio::task::spawn_blocking(get_windows_network_bytes).await.ok().flatten()
+                } else {
+                    None
+                };
                 let mut last_net_rx: u64 = initial_net_bytes.map(|(rx, _)| rx).unwrap_or(0);
                 let mut last_net_tx: u64 = initial_net_bytes.map(|(_, tx)| tx).unwrap_or(0);
 
@@ -1128,20 +1199,13 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
                         continue;
                     }
 
-                    // Try fetching clash stats from sing-box clash api
-                    let clash_stats = tokio::task::spawn_blocking(|| {
-                        let res = ureq::get("http://127.0.0.1:9090/connections")
-                            .timeout(std::time::Duration::from_millis(800))
-                            .call();
-                        if let Ok(r) = res {
-                            if let Ok(val) = r.into_json::<Value>() {
-                                let dl = val.get("downloadTotal").and_then(|v| v.as_u64()).unwrap_or(0);
-                                let ul = val.get("uploadTotal").and_then(|v| v.as_u64()).unwrap_or(0);
-                                return Some((dl, ul));
-                            }
-                        }
+                    // Read O(1) atomic totals fed by the Clash `/traffic` stream (zero JSON array
+                    // parsing or blocking subprocesses even under 4–8 active hotspot clients).
+                    let net_bytes_fallback = if !uses_singbox_stats && !is_proxy_mode {
+                        tokio::task::spawn_blocking(get_windows_network_bytes).await.ok().flatten()
+                    } else {
                         None
-                    }).await.ok().flatten();
+                    };
 
                     let mut s = vpn_state_arc.lock().await;
                     if s.status != "connected" || session_stats.load(Ordering::SeqCst) != session {
@@ -1150,40 +1214,46 @@ fn get_windows_network_bytes() -> Option<(u64, u64)> {
 
                     s.stats.connected_time = elapsed_ms;
 
-                    if let Some((dl, ul)) = clash_stats {
-                        if last_download > 0 && dl >= last_download {
-                            s.stats.download_speed = ((dl - last_download) as f64 / dt) as u64;
+                    if uses_singbox_stats {
+                        let dl = stream_dl_total.load(Ordering::Relaxed);
+                        let ul = stream_ul_total.load(Ordering::Relaxed);
+                        let dl_spd = if stream_active.load(Ordering::Relaxed) {
+                            stream_dl_rate.load(Ordering::Relaxed)
+                        } else {
+                            0
+                        };
+                        let ul_spd = if stream_active.load(Ordering::Relaxed) {
+                            stream_ul_rate.load(Ordering::Relaxed)
+                        } else {
+                            0
+                        };
+                        if dl >= last_download {
                             pending_hist_rx = pending_hist_rx.saturating_add(dl - last_download);
-                        } else if last_download == 0 && dl > 0 {
-                            pending_hist_rx = pending_hist_rx.saturating_add(dl);
                         }
-                        if last_upload > 0 && ul >= last_upload {
-                            s.stats.upload_speed = ((ul - last_upload) as f64 / dt) as u64;
+                        if ul >= last_upload {
                             pending_hist_tx = pending_hist_tx.saturating_add(ul - last_upload);
-                        } else if last_upload == 0 && ul > 0 {
-                            pending_hist_tx = pending_hist_tx.saturating_add(ul);
                         }
+                        s.stats.download_speed = dl_spd;
+                        s.stats.upload_speed = ul_spd;
                         s.stats.total_downloaded = dl;
                         s.stats.total_uploaded = ul;
                         last_download = dl;
                         last_upload = ul;
-                    } else if !is_proxy_mode {
-                        if let Some((cur_rx, cur_tx)) = get_windows_network_bytes() {
-                            let init_rx = initial_net_bytes.map(|(rx, _)| rx).unwrap_or(0);
-                            let init_tx = initial_net_bytes.map(|(_, tx)| tx).unwrap_or(0);
-                            if last_net_rx > 0 && cur_rx >= last_net_rx {
-                                s.stats.download_speed = ((cur_rx - last_net_rx) as f64 / dt) as u64;
-                                pending_hist_rx = pending_hist_rx.saturating_add(cur_rx - last_net_rx);
-                            }
-                            if last_net_tx > 0 && cur_tx >= last_net_tx {
-                                s.stats.upload_speed = ((cur_tx - last_net_tx) as f64 / dt) as u64;
-                                pending_hist_tx = pending_hist_tx.saturating_add(cur_tx - last_net_tx);
-                            }
-                            s.stats.total_downloaded = cur_rx.saturating_sub(init_rx);
-                            s.stats.total_uploaded = cur_tx.saturating_sub(init_tx);
-                            last_net_rx = cur_rx;
-                            last_net_tx = cur_tx;
+                    } else if let Some((cur_rx, cur_tx)) = net_bytes_fallback {
+                        let init_rx = initial_net_bytes.map(|(rx, _)| rx).unwrap_or(0);
+                        let init_tx = initial_net_bytes.map(|(_, tx)| tx).unwrap_or(0);
+                        if last_net_rx > 0 && cur_rx >= last_net_rx {
+                            s.stats.download_speed = ((cur_rx - last_net_rx) as f64 / dt) as u64;
+                            pending_hist_rx = pending_hist_rx.saturating_add(cur_rx - last_net_rx);
                         }
+                        if last_net_tx > 0 && cur_tx >= last_net_tx {
+                            s.stats.upload_speed = ((cur_tx - last_net_tx) as f64 / dt) as u64;
+                            pending_hist_tx = pending_hist_tx.saturating_add(cur_tx - last_net_tx);
+                        }
+                        s.stats.total_downloaded = cur_rx.saturating_sub(init_rx);
+                        s.stats.total_uploaded = cur_tx.saturating_sub(init_tx);
+                        last_net_rx = cur_rx;
+                        last_net_tx = cur_tx;
                     }
                     pending_hist_sec = pending_hist_sec.saturating_add(1);
                     if last_hist_flush.elapsed().as_secs() >= 15 {

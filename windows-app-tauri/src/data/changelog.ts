@@ -16,6 +16,24 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     {
+        version: '2.1.2',
+        date: '2026-12-31',
+        titleEn: 'Hotspot Diagnostic Logger & One-Click Windows WLAN / icssvc Report Export',
+        titleFa: 'افزودن لاگ عیب‌یابی دقیق هات‌اسپات و خروجی یک‌کلیکی رویدادهای وای‌فای ویندوز',
+        items: [
+            {
+                tag: 'new',
+                en: 'Added opt-in Hotspot Diagnostic Logging toggle in the Hotspot tab: records live Wi-Fi STA BSSID/channel/band roaming, SoftAP state transitions, NCSI connectivity level, client joins/drops, ARP table, routing, and WinRT HRESULTs.',
+                fa: 'افزودن کلید فعال‌سازی لاگ عیب‌یابی دقیق هات‌اسپات در صفحه Hotspot: ثبت زنده تغییر چنل/BSSID وای‌فای، وضعیت SoftAP، سطح NCSI، اتصال/قطع کلاینت‌ها، جدول ARP، روتینگ و خطاهای WinRT.'
+            },
+            {
+                tag: 'new',
+                en: 'Added one-click Export Hotspot Log (.txt) & Open Logs Folder buttons that collect the live session timeline plus the last 20 minutes of Windows WLAN-AutoConfig (802.11 reason codes), NCSI, NetworkProfile, and System Wi-Fi/icssvc/DHCP Event Logs with automatic password redaction.',
+                fa: 'افزودن دکمه یک‌کلیکی Export Hotspot Log برای دریافت فایل متنی کامل شامل تایم‌لاین زنده و لاگ ۲۰ دقیقه اخیر Windows WLAN-AutoConfig (کد دلیل قطع 802.11)، NCSI و سرویس‌های وای‌فای/icssvc با حذف خودکار رمز وای‌فای.'
+            }
+        ]
+    },
+    {
         version: '2.1.1',
         date: '2026-12-31',
         titleEn: 'Wi-Fi Hotspot Laptop Stability Fix (No 5-Min Drops / No Multi-Client Hang) + Fresh Cores & GEO',

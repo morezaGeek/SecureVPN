@@ -1,6 +1,6 @@
 [package]
 name = "secure-vpn-cli"
-version = "2.1.1"
+version = "2.1.2"
 edition = "2021"
 description = "Secure VPN Headless Linux Daemon (secure-vpnd), CLI & Interactive TUI (Debian & RedHat)"
 authors = ["Secure VPN"]

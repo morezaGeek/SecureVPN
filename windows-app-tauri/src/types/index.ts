@@ -277,6 +277,7 @@ export interface AppSettings {
     hotspotBand?: 'auto' | '2.4' | '5'
     hotspotAdapterId?: string
     hotspotAutoStart?: boolean
+    hotspotDiagnostics?: boolean
     splitTunnelMode?: 'off' | 'exclude' | 'include'
     splitTunnelApps?: string[]
     bypassDomains?: string[]
@@ -374,6 +375,7 @@ export function createDefaultSettings(): AppSettings {
         hotspotBand: 'auto',
         hotspotAdapterId: '',
         hotspotAutoStart: false,
+        hotspotDiagnostics: false,
         splitTunnelMode: 'off',
         splitTunnelApps: [],
         bypassDomains: [],

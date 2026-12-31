@@ -196,6 +196,9 @@ export function VpnProvider({ children }: VpnProviderProps) {
                     parsed.hotspotPassword = generateHotspotPassword(10)
                 }
                 setSettings(parsed)
+                if (parsed.hotspotDiagnostics) {
+                    void window.electronAPI?.setHotspotDiagnosticsEnabled?.(true).catch(() => {})
+                }
             } catch (e) {
                 console.error('Failed to load settings:', e)
             }

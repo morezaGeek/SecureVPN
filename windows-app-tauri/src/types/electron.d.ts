@@ -131,6 +131,20 @@ export interface HotspotPrerequisites {
     note?: string | null
 }
 
+export interface HotspotDiagStatus {
+    enabled: boolean
+    logPath: string | null
+    logsDir: string
+    entryCount: number
+    startedAt: string | null
+}
+
+export interface HotspotDiagExportResult {
+    path: string
+    bytes: number
+    entryCount: number
+}
+
 export interface ElectronAPI {
     checkUpdate: () => Promise<UpdateInfo | null>
     installUpdate: () => Promise<void>
@@ -203,6 +217,10 @@ export interface ElectronAPI {
     startHotspot?: (config: HotspotStartConfig) => Promise<HotspotStatus>
     stopHotspot?: () => Promise<HotspotStatus>
     onHotspotStatusChanged?: (callback: (status: HotspotStatus) => void) => void | (() => void)
+    getHotspotDiagnosticsStatus?: () => Promise<HotspotDiagStatus>
+    setHotspotDiagnosticsEnabled?: (enabled: boolean) => Promise<HotspotDiagStatus>
+    exportHotspotDiagnosticsLog?: (destPath: string) => Promise<HotspotDiagExportResult>
+    openHotspotDiagnosticsFolder?: () => Promise<void>
     getUsageHistory?: () => Promise<{
         days: Array<{ date: string; rx: number; tx: number; sessions: number; durationSec: number }>
         totals: {

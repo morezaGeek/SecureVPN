@@ -6,6 +6,7 @@ mod commands;
 mod core_process;
 mod core_updater;
 mod hotspot;
+mod hotspot_diag;
 mod rules_updater;
 pub mod iran_ips;
 mod openconnect;
@@ -75,6 +76,7 @@ pub fn run() {
         .manage(core_updater::CoreUpdateState::default())
         .manage(rules_updater::RulesUpdateState::default())
         .manage(hotspot::HotspotManager::default())
+        .manage(hotspot_diag::HotspotDiagnostics::default())
         .manage(commands::PingTestState::default())
         .manage(webview_recovery::WebViewRecoveryState::default())
         .setup(|app| {
@@ -249,6 +251,10 @@ pub fn run() {
             hotspot::hotspot_check_prerequisites,
             hotspot::hotspot_start,
             hotspot::hotspot_stop,
+            hotspot_diag::hotspot_get_diagnostics_status,
+            hotspot_diag::hotspot_set_diagnostics_enabled,
+            hotspot_diag::hotspot_export_diagnostics_log,
+            hotspot_diag::hotspot_open_diagnostics_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

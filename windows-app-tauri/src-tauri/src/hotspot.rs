@@ -378,7 +378,24 @@ impl HotspotManager {
         });
 
         let app_for_log = app.clone();
+        if let Some(diag) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+            diag.register_secret(&sanitized.password);
+            if diag.is_enabled() {
+                diag.log_event(
+                    "START",
+                    format!(
+                        "Hotspot start requested: ssid='{}' band='{}' adapter={:?}",
+                        sanitized.ssid, sanitized.band, sanitized.adapter_id
+                    ),
+                );
+            }
+        }
         let logger: Logger = Arc::new(move |level: &str, msg: String| {
+            if let Some(diag) = app_for_log.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                if diag.is_enabled() {
+                    diag.log_event(&level.to_ascii_uppercase(), &msg);
+                }
+            }
             let _ = app_for_log.emit(
                 "vpn:log",
                 VpnLog {
@@ -389,7 +406,7 @@ impl HotspotManager {
             );
         });
 
-        match platform::start_worker(sanitized.clone(), publisher, logger) {
+        match platform::start_worker(app.clone(), sanitized.clone(), publisher, logger) {
             Ok((worker, status)) => {
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 guard.worker = Some(worker);
@@ -409,9 +426,44 @@ impl HotspotManager {
                         timestamp: now_ms(),
                     },
                 );
+                if let Some(diag) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                    if diag.is_enabled() {
+                        diag.log_event(
+                            "START_OK",
+                            format!(
+                                "Hotspot active: ssid='{}' mode='{}' internet={:?} uplink={:?} ap={:?} gw={:?} maxClients={}",
+                                status.ssid,
+                                status.sharing_mode,
+                                status.internet_adapter,
+                                status.uplink_adapter,
+                                status.ap_adapter,
+                                status.gateway,
+                                status.max_clients
+                            ),
+                        );
+                        let app_snap = app.clone();
+                        std::thread::spawn(move || {
+                            if let Some(d) = app_snap.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                                d.record_env_snapshot("HOTSPOT_STARTED");
+                            }
+                        });
+                    }
+                }
                 Ok(status)
             }
             Err(err) => {
+                if let Some(diag) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                    if diag.is_enabled() {
+                        diag.log_event("START_FAIL", format!("Hotspot start failed: {err}"));
+                        let app_snap = app.clone();
+                        std::thread::spawn(move || {
+                            if let Some(d) = app_snap.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                                d.record_env_snapshot("HOTSPOT_START_FAILED");
+                                d.record_windows_events("HOTSPOT_START_FAILED", 5);
+                            }
+                        });
+                    }
+                }
                 let failed = HotspotStatus {
                     state: HotspotLifecycleState::Failed,
                     ssid: sanitized.ssid,
@@ -1420,6 +1472,7 @@ mod platform {
     }
 
     pub(crate) fn start_worker(
+        app: AppHandle,
         config: HotspotStartConfig,
         publisher: Publisher,
         logger: Logger,
@@ -1439,7 +1492,7 @@ mod platform {
                         if started_tx.send(Ok(initial)).is_err() {
                             let _ = session.cleanup();
                         } else {
-                            session.run(&cmd_rx, &pub_clone, &log_clone);
+                            session.run(&app, &cmd_rx, &pub_clone, &log_clone);
                         }
                     }
                     Err(err) => {
@@ -1871,15 +1924,54 @@ mod platform {
             })
         }
 
-        fn run(&mut self, commands: &Receiver<WorkerCommand>, publisher: &Publisher, logger: &Logger) {
+        fn query_uplink_ncsi_level(&self) -> String {
+            let Some(up) = enumerate_adapters()
+                .into_iter()
+                .find(|a| a.friendly_name.eq_ignore_ascii_case(&self.uplink_name))
+            else {
+                return "AdapterMissing".into();
+            };
+            match find_connection_profile(&up) {
+                Ok(prof) => match prof.GetNetworkConnectivityLevel() {
+                    Ok(lvl) => format!("{lvl:?}"),
+                    Err(e) => format!("Err({e})"),
+                },
+                Err(_) => "ProfileMissing".into(),
+            }
+        }
+
+        fn run(
+            &mut self,
+            app: &AppHandle,
+            commands: &Receiver<WorkerCommand>,
+            publisher: &Publisher,
+            logger: &Logger,
+        ) {
             let mut last_clients = self.clients;
             let mut last_devices = self.devices.clone();
             let mut last_gateway = self.gateway.clone();
             let mut health = HotspotHealthTracker::default();
+            let mut last_raw_state = String::from("On");
+            let mut last_ncsi_level = String::new();
+            let mut last_wlan_watch = Instant::now() - Duration::from_secs(15);
+            let mut last_heartbeat = Instant::now();
+            let started_at = Instant::now();
 
             loop {
                 match commands.recv_timeout(STATUS_POLL) {
                     Ok(WorkerCommand::Stop(reply)) => {
+                        if let Some(d) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                            if d.is_enabled() {
+                                d.log_event(
+                                    "STOP",
+                                    format!(
+                                        "Hotspot stop command received after {}s (clients={})",
+                                        started_at.elapsed().as_secs(),
+                                        self.clients
+                                    ),
+                                );
+                            }
+                        }
                         let res = self.cleanup();
                         let _ = reply.send(res);
                         return;
@@ -1891,17 +1983,73 @@ mod platform {
                     }
                 }
 
+                let diag_on = app
+                    .try_state::<crate::hotspot_diag::HotspotDiagnostics>()
+                    .is_some_and(|d| d.is_enabled());
+
                 let uplink_up = self.uplink_still_up();
-                let obs = if !uplink_up {
-                    PollObservation::Off
+                let (obs, raw_state_desc) = if !uplink_up {
+                    (PollObservation::Off, "UplinkDown".to_string())
                 } else {
                     match self.manager.TetheringOperationalState() {
-                        Ok(TetheringOperationalState::On) => PollObservation::On,
-                        Ok(TetheringOperationalState::Off) => PollObservation::Off,
-                        Ok(_) => PollObservation::InTransition,
-                        Err(_) => PollObservation::RpcError,
+                        Ok(TetheringOperationalState::On) => (PollObservation::On, "On".to_string()),
+                        Ok(TetheringOperationalState::Off) => (PollObservation::Off, "Off".to_string()),
+                        Ok(other) => (PollObservation::InTransition, format!("{other:?}")),
+                        Err(e) => (PollObservation::RpcError, format!("WinRtErr({e})")),
                     }
                 };
+
+                if diag_on {
+                    if let Some(d) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                        if raw_state_desc != last_raw_state {
+                            d.log_event(
+                                "STATE",
+                                format!(
+                                    "TetheringOperationalState changed: {} -> {} (uptime={}s uplink_up={} clients={})",
+                                    last_raw_state,
+                                    raw_state_desc,
+                                    started_at.elapsed().as_secs(),
+                                    uplink_up,
+                                    self.clients
+                                ),
+                            );
+                            last_raw_state = raw_state_desc.clone();
+                        }
+                        let ncsi = self.query_uplink_ncsi_level();
+                        if ncsi != last_ncsi_level {
+                            d.log_event(
+                                "NCSI",
+                                format!(
+                                    "Uplink '{}' connectivity level: {} -> {}",
+                                    self.uplink_name,
+                                    if last_ncsi_level.is_empty() { "<init>" } else { &last_ncsi_level },
+                                    ncsi
+                                ),
+                            );
+                            last_ncsi_level = ncsi;
+                        }
+                        if last_wlan_watch.elapsed() >= Duration::from_secs(15) {
+                            d.poll_wlan_sta("WLAN_WATCH", false);
+                            last_wlan_watch = Instant::now();
+                        }
+                        if last_heartbeat.elapsed() >= Duration::from_secs(60) {
+                            d.log_event(
+                                "HEARTBEAT",
+                                format!(
+                                    "uptime={}s state={} uplink_up={} ncsi={} clients={} gw={:?} ap={:?}",
+                                    started_at.elapsed().as_secs(),
+                                    raw_state_desc,
+                                    uplink_up,
+                                    last_ncsi_level,
+                                    self.clients,
+                                    self.gateway,
+                                    self.ap_adapter
+                                ),
+                            );
+                            last_heartbeat = Instant::now();
+                        }
+                    }
+                }
 
                 match health.evaluate(uplink_up, obs, Instant::now()) {
                     PollAction::Healthy => {
@@ -1913,6 +2061,35 @@ mod platform {
                             || self.devices != last_devices
                             || self.gateway != last_gateway
                         {
+                            if diag_on {
+                                if let Some(d) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                                    let dev_summary: Vec<String> = self
+                                        .devices
+                                        .iter()
+                                        .map(|c| {
+                                            if c.hosts.is_empty() {
+                                                c.mac.clone()
+                                            } else {
+                                                format!("{}({})", c.hosts[0], c.mac)
+                                            }
+                                        })
+                                        .collect();
+                                    d.log_event(
+                                        "CLIENTS",
+                                        format!(
+                                            "Clients {} -> {} (uptime={}s) devices=[{}]",
+                                            last_clients,
+                                            self.clients,
+                                            started_at.elapsed().as_secs(),
+                                            dev_summary.join(", ")
+                                        ),
+                                    );
+                                    if self.clients != last_clients {
+                                        d.poll_wlan_sta("CLIENT_CHANGE", false);
+                                        d.record_hotspot_arp("CLIENT_CHANGE");
+                                    }
+                                }
+                            }
                             last_clients = self.clients;
                             last_devices = self.devices.clone();
                             last_gateway = self.gateway.clone();
@@ -1920,10 +2097,44 @@ mod platform {
                         }
                     }
                     PollAction::WaitTransient => {
-                        // Tolerate brief Wi-Fi channel scans, InTransition handshakes, or
-                        // transient icssvc/IPHelper blips without killing the hotspot.
+                        if diag_on {
+                            if let Some(d) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                                d.log_event(
+                                    "TRANSIENT",
+                                    format!(
+                                        "Waiting transient state={} uplink_up={} (in_trans={}/{} off={}/{} rpc_err={}/{} up_miss={}/{})",
+                                        raw_state_desc,
+                                        uplink_up,
+                                        health.in_transition_ticks,
+                                        MAX_IN_TRANSITION_TICKS,
+                                        health.off_ticks,
+                                        MAX_OFF_TICKS_BEFORE_RECOVER,
+                                        health.rpc_error_ticks,
+                                        MAX_RPC_ERROR_TICKS,
+                                        health.uplink_miss_ticks,
+                                        MAX_UPLINK_MISS_TICKS
+                                    ),
+                                );
+                            }
+                        }
                     }
                     PollAction::AttemptRecovery => {
+                        if diag_on {
+                            if let Some(d) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                                d.log_event(
+                                    "DROP_RECOVERY",
+                                    format!(
+                                        "Triggering hotspot auto-recovery #{} after {}s (raw_state={})",
+                                        health.recovery_attempts,
+                                        started_at.elapsed().as_secs(),
+                                        raw_state_desc
+                                    ),
+                                );
+                                d.poll_wlan_sta("DROP_RECOVERY", true);
+                                d.record_hotspot_arp("DROP_RECOVERY");
+                                d.record_windows_events("DROP_RECOVERY", 5);
+                            }
+                        }
                         logger(
                             "warning",
                             format!(
@@ -1954,10 +2165,17 @@ mod platform {
                                 last_clients = self.clients;
                                 last_devices = self.devices.clone();
                                 last_gateway = self.gateway.clone();
+                                last_raw_state = "On".into();
                                 logger("info", "Wi-Fi VPN Hotspot auto-recovered successfully.".into());
                                 publisher(self.status());
                             }
                             Err(err) => {
+                                if diag_on {
+                                    if let Some(d) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                                        d.log_event("RECOVERY_FAIL", format!("Auto-recovery failed: {err}"));
+                                        d.record_windows_events("RECOVERY_FAIL", 5);
+                                    }
+                                }
                                 logger("warning", format!("Hotspot auto-recovery failed: {err}"));
                                 let _ = self.cleanup();
                                 publisher(HotspotStatus {
@@ -1973,6 +2191,13 @@ mod platform {
                         }
                     }
                     PollAction::StopUplinkLost => {
+                        if diag_on {
+                            if let Some(d) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                                d.log_event("UPLINK_LOST", format!("VPN tunnel '{}' missing for sustained ticks.", self.uplink_name));
+                                d.poll_wlan_sta("UPLINK_LOST", true);
+                                d.record_windows_events("UPLINK_LOST", 5);
+                            }
+                        }
                         logger(
                             "warning",
                             format!(
@@ -1992,6 +2217,14 @@ mod platform {
                         return;
                     }
                     PollAction::StopFailed(reason) => {
+                        if diag_on {
+                            if let Some(d) = app.try_state::<crate::hotspot_diag::HotspotDiagnostics>() {
+                                d.log_event("STOP_FAILED", format!("Stopping after repeated failure: {reason} (raw={raw_state_desc})"));
+                                d.poll_wlan_sta("STOP_FAILED", true);
+                                d.record_hotspot_arp("STOP_FAILED");
+                                d.record_windows_events("STOP_FAILED", 5);
+                            }
+                        }
                         logger("warning", reason.to_string());
                         let _ = self.cleanup();
                         publisher(HotspotStatus {
@@ -2087,6 +2320,7 @@ mod platform {
     }
 
     pub(crate) fn start_worker(
+        _app: AppHandle,
         _config: HotspotStartConfig,
         _publisher: Publisher,
         _logger: Logger,

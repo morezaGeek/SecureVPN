@@ -12,6 +12,15 @@ pub struct ChangelogEntry {
 
 pub const CHANGELOG: &[ChangelogEntry] = &[
     ChangelogEntry {
+        version: "2.1.2",
+        date: "2026-12-31",
+        title: "Hotspot Diagnostic Logger & One-Click Windows WLAN / icssvc Report Export",
+        items: &[
+            ("NEW", "Added opt-in Hotspot Diagnostic Logging toggle (tracks Wi-Fi BSSID/channel roaming, SoftAP/icssvc state, NCSI level, ARP, routing, and client events with automatic password redaction)."),
+            ("NEW", "Added one-click Export Hotspot Log (.txt) capturing live session timeline plus Windows WLAN-AutoConfig (802.11 reason codes), NCSI, NetworkProfile, and System Wi-Fi/icssvc Event Logs."),
+        ],
+    },
+    ChangelogEntry {
         version: "2.1.1",
         date: "2026-12-31",
         title: "Wi-Fi Hotspot Laptop Stability Fix (No 5-Min Drops / No Multi-Client Hang) + Fresh Cores & GEO",

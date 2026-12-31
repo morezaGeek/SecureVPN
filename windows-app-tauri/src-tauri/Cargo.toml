@@ -1,6 +1,6 @@
 [package]
 name = "secure-vpn"
-version = "2.1.1"
+version = "2.1.2"
 description = "Secure VPN Desktop Application"
 authors = ["Secure VPN"]
 edition = "2021"

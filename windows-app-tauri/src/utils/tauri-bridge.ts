@@ -200,6 +200,18 @@ export function setupTauriBridge() {
         onHotspotStatusChanged: (callback) => {
             return subscription('hotspot:statusChanged', callback)
         },
+        getHotspotDiagnosticsStatus: async () => {
+            return await invoke('hotspot_get_diagnostics_status')
+        },
+        setHotspotDiagnosticsEnabled: async (enabled: boolean) => {
+            return await invoke('hotspot_set_diagnostics_enabled', { enabled })
+        },
+        exportHotspotDiagnosticsLog: async (destPath: string) => {
+            return await invoke('hotspot_export_diagnostics_log', { destPath })
+        },
+        openHotspotDiagnosticsFolder: async () => {
+            await invoke('hotspot_open_diagnostics_folder')
+        },
         getUsageHistory: async () => {
             return await invoke('usage_get_history')
         },

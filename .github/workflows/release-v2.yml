@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 env:
-  VERSION: "2.1.1"
+  VERSION: "2.1.2"
   SINGBOX_TAG: "v1.14.12-lx.65"
   SINGBOX_VER: "1.14.12-lx.65"
   XRAY_TAG: "v26.12.22"

@@ -15,12 +15,15 @@ import {
     Shuffle,
     Power,
     Cable,
-    Radio
+    Radio,
+    FileText,
+    Download,
+    FolderOpen
 } from 'lucide-react'
 import { useVpn } from '../context/VpnContext'
 import { generateHotspotPassword } from '../types'
 import { encodeQrMatrix, encodeQrSvgPath } from '../utils/qrCode'
-import type { HotspotAdapter, HotspotPrerequisites, HotspotSharingMode } from '../types/electron'
+import type { HotspotAdapter, HotspotDiagStatus, HotspotPrerequisites, HotspotSharingMode } from '../types/electron'
 
 function escapeWifiQrField(value: string): string {
     return value.replace(/([\\;,:"])/g, '\\$1')
@@ -110,6 +113,8 @@ export default function HotspotScreen() {
     const adapterId = useId()
     const autoStartId = useId()
     const autoStartDescId = useId()
+    const diagToggleId = useId()
+    const diagDescId = useId()
 
     const ssidInputRef = useRef<HTMLInputElement>(null)
     const passInputRef = useRef<HTMLInputElement>(null)
@@ -128,6 +133,10 @@ export default function HotspotScreen() {
     const [prereqs, setPrereqs] = useState<HotspotPrerequisites | null>(null)
     const [adapters, setAdapters] = useState<HotspotAdapter[]>([])
     const [checkingPrereqs, setCheckingPrereqs] = useState(false)
+    const [diagStatus, setDiagStatus] = useState<HotspotDiagStatus | null>(null)
+    const [diagBusy, setDiagBusy] = useState(false)
+    const [exportBusy, setExportBusy] = useState(false)
+    const [diagNotice, setDiagNotice] = useState<string | null>(null)
 
     useEffect(() => {
         if (settings.hotspotSsid && settings.hotspotSsid !== ssidDraft && !ssidTouched) {
@@ -165,6 +174,72 @@ export default function HotspotScreen() {
     useEffect(() => {
         void refreshDiagnostics()
     }, [refreshDiagnostics, connectionState, hotspotStatus.state])
+
+    const refreshDiagLogStatus = useCallback(async () => {
+        try {
+            const st = await window.electronAPI?.getHotspotDiagnosticsStatus?.()
+            if (st) setDiagStatus(st)
+        } catch {
+            // Ignore when unsupported
+        }
+    }, [])
+
+    useEffect(() => {
+        void refreshDiagLogStatus()
+    }, [refreshDiagLogStatus, hotspotStatus.state, hotspotStatus.clients])
+
+    const handleToggleDiagnostics = async (nextEnabled: boolean) => {
+        setDiagBusy(true)
+        setDiagNotice(null)
+        try {
+            await updateSettings({ hotspotDiagnostics: nextEnabled })
+            const st = await window.electronAPI?.setHotspotDiagnosticsEnabled?.(nextEnabled)
+            if (st) setDiagStatus(st)
+            if (nextEnabled) {
+                setDiagNotice('Diagnostic logging started. Reproduce the hotspot drop, then click "Export Hotspot Log".')
+            } else {
+                setDiagNotice('Diagnostic logging paused. You can still export the recorded log anytime.')
+            }
+        } catch (err) {
+            setDiagNotice(`Could not toggle diagnostics: ${String(err instanceof Error ? err.message : err)}`)
+        } finally {
+            setDiagBusy(false)
+        }
+    }
+
+    const handleExportDiagnostics = async () => {
+        const api = window.electronAPI
+        if (!api?.showSaveDialog || !api?.exportHotspotDiagnosticsLog) return
+        setExportBusy(true)
+        setDiagNotice(null)
+        try {
+            const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
+            const chosen = await api.showSaveDialog({
+                title: 'Export Hotspot Diagnostic Log',
+                defaultPath: `SecureVPN-Hotspot-Diag-${stamp}.txt`,
+                filters: [{ name: 'Diagnostic Log', extensions: ['txt', 'log'] }]
+            })
+            if (chosen.canceled || !chosen.filePath) {
+                return
+            }
+            const res = await api.exportHotspotDiagnosticsLog(chosen.filePath)
+            const kb = Math.max(1, Math.round(res.bytes / 1024))
+            setDiagNotice(`Diagnostic report saved (${kb} KB) to: ${res.path}`)
+            void refreshDiagLogStatus()
+        } catch (err) {
+            setDiagNotice(`Export failed: ${String(err instanceof Error ? err.message : err)}`)
+        } finally {
+            setExportBusy(false)
+        }
+    }
+
+    const handleOpenLogsFolder = async () => {
+        try {
+            await window.electronAPI?.openHotspotDiagnosticsFolder?.()
+        } catch {
+            // Ignore
+        }
+    }
 
     const activeConnectionMode = connectionState === 'connected'
         ? (stats.connectionMode || (currentProfile?.protocol === 'openconnect' ? 'vpn' : settings.connectionMode || 'vpn'))
@@ -805,6 +880,110 @@ export default function HotspotScreen() {
                         </div>
                     </div>
                 </form>
+            </div>
+
+            {/* Hotspot Diagnostics & Troubleshooting Log Card */}
+            <div
+                style={{
+                    background: 'var(--bg-card)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '12px',
+                    padding: '16px 18px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px'
+                }}
+            >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', flex: 1, minWidth: '220px' }}>
+                        <FileText size={18} style={{ color: (diagStatus?.enabled ?? settings.hotspotDiagnostics) ? '#60a5fa' : 'var(--text-secondary)', marginTop: '2px', flexShrink: 0 }} aria-hidden="true" />
+                        <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <label htmlFor={diagToggleId} style={{ fontSize: '0.88rem', fontWeight: 600, cursor: 'pointer' }}>
+                                    Hotspot Diagnostic Logging
+                                </label>
+                                {(diagStatus?.enabled ?? settings.hotspotDiagnostics) && (
+                                    <span
+                                        style={{
+                                            fontSize: '0.68rem',
+                                            fontWeight: 700,
+                                            padding: '2px 7px',
+                                            borderRadius: '999px',
+                                            color: '#60a5fa',
+                                            background: 'rgba(59, 130, 246, 0.14)',
+                                            border: '1px solid rgba(59, 130, 246, 0.35)'
+                                        }}
+                                    >
+                                        RECORDING{diagStatus ? ` • ${diagStatus.entryCount} events` : ''}
+                                    </span>
+                                )}
+                            </div>
+                            <span id={diagDescId} style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '3px', lineHeight: 1.45 }}>
+                                Records Wi-Fi channel/BSSID roaming, SoftAP state, icssvc, NCSI, ARP, routing, and Windows WLAN-AutoConfig reason codes so drops on corporate Wi-Fi can be diagnosed precisely. Passwords are automatically redacted.
+                            </span>
+                        </div>
+                    </div>
+
+                    <label className="toggle">
+                        <input
+                            id={diagToggleId}
+                            type="checkbox"
+                            role="switch"
+                            aria-describedby={diagDescId}
+                            disabled={diagBusy}
+                            checked={diagStatus ? diagStatus.enabled : settings.hotspotDiagnostics === true}
+                            onChange={e => void handleToggleDiagnostics(e.target.checked)}
+                        />
+                        <span className="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ padding: '7px 14px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                        disabled={exportBusy}
+                        onClick={() => void handleExportDiagnostics()}
+                    >
+                        <Download size={14} aria-hidden="true" />
+                        {exportBusy ? 'Collecting Windows WLAN & Hotspot Logs…' : 'Export Hotspot Log (.txt)'}
+                    </button>
+
+                    <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '7px 12px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                        onClick={() => void handleOpenLogsFolder()}
+                    >
+                        <FolderOpen size={14} aria-hidden="true" />
+                        Open Logs Folder
+                    </button>
+                </div>
+
+                {diagStatus?.logPath && (
+                    <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)', fontFamily: 'monospace', wordBreak: 'break-all' }}>
+                        Active file: {diagStatus.logPath}
+                    </div>
+                )}
+
+                {diagNotice && (
+                    <div
+                        role="status"
+                        aria-live="polite"
+                        style={{
+                            fontSize: '0.78rem',
+                            color: '#93c5fd',
+                            background: 'rgba(59, 130, 246, 0.1)',
+                            border: '1px solid rgba(59, 130, 246, 0.28)',
+                            borderRadius: '8px',
+                            padding: '8px 11px',
+                            wordBreak: 'break-word'
+                        }}
+                    >
+                        {diagNotice}
+                    </div>
+                )}
             </div>
         </div>
     )
